@@ -1,14 +1,31 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::chemistry::{calculate_properties, clean_structure, implicit_hydrogens};
+use crate::aromaticity::kekule_double_bonds;
+use crate::chemistry::{
+    bond_order_sum, calculate_properties, clean_structure, default_hydrogens, implicit_hydrogens,
+};
 use crate::elements::lookup_element;
 use crate::model::{
-    BondOrder, BondStereo, CarbonLabelMode, ColorScheme, Document, ImplicitHMode, Page,
-    StructureStyle, DEFAULT_BOND_LENGTH,
+    Atom, BondOrder, BondStereo, CarbonLabelMode, ColorScheme, Document, ImplicitHMode, Page,
+    RadicalKind, StructureStyle, DEFAULT_BOND_LENGTH,
 };
 
 /// Parse a SMILES string and lay out clean 2D coordinates onto a new or existing Page.
+/// Stereochemistry is not read. The page is left unchanged when the string is invalid.
 pub fn import_smiles(
+    page: &mut Page,
+    smiles: &str,
+    center_x: f32,
+    center_y: f32,
+    bond_len: f32,
+) -> Result<Vec<u64>, String> {
+    let mut draft = page.clone();
+    let ids = parse_smiles(&mut draft, smiles, center_x, center_y, bond_len)?;
+    *page = draft;
+    Ok(ids)
+}
+
+fn parse_smiles(
     page: &mut Page,
     smiles: &str,
     center_x: f32,
@@ -28,6 +45,9 @@ pub fn import_smiles(
     let mut pending_bond: Option<BondOrder> = None;
     let mut created: Vec<u64> = Vec::new();
     let mut aromatic_atoms: HashSet<u64> = HashSet::new();
+    let mut declared_h: Vec<(u64, u8)> = Vec::new();
+    // Aromatic bonds that were inferred between two lowercase atoms, not written as ':'
+    let mut inferred_aromatic: Vec<(u64, u64)> = Vec::new();
 
     while i < chars.len() {
         let ch = chars[i];
@@ -103,6 +123,9 @@ pub fn import_smiles(
                                 BondOrder::Single
                             }
                         });
+                    if order == BondOrder::Aromatic {
+                        inferred_aromatic.push((cur, other));
+                    }
                     page.add_bond(cur, other, order);
                 } else {
                     ring_open.insert(rnum, (cur, pending_bond));
@@ -121,12 +144,15 @@ pub fn import_smiles(
                 }
                 let inner: String = chars[start..i].iter().collect();
                 i += 1;
-                let (el, iso, charge, is_arom) = parse_bracket_atom(&inner)?;
-                let id = page.add_atom(el, center_x, center_y);
+                let parsed = parse_bracket_atom(&inner)?;
+                let is_arom = parsed.aromatic;
+                let id = page.add_atom(parsed.element, center_x, center_y);
                 if let Some(a) = page.find_atom_mut(id) {
-                    a.isotope = iso;
-                    a.charge = charge;
+                    a.isotope = parsed.isotope;
+                    a.charge = parsed.charge;
+                    a.map_number = parsed.map_number;
                 }
+                declared_h.push((id, parsed.hydrogens));
                 if is_arom {
                     aromatic_atoms.insert(id);
                 }
@@ -138,6 +164,9 @@ pub fn import_smiles(
                             BondOrder::Single
                         }
                     });
+                    if order == BondOrder::Aromatic && pending_bond.is_none() {
+                        inferred_aromatic.push((p, id));
+                    }
                     page.add_bond(p, id, order);
                 }
                 created.push(id);
@@ -159,6 +188,9 @@ pub fn import_smiles(
                             BondOrder::Single
                         }
                     });
+                    if order == BondOrder::Aromatic && pending_bond.is_none() {
+                        inferred_aromatic.push((p, id));
+                    }
                     page.add_bond(p, id, order);
                 }
                 created.push(id);
@@ -174,6 +206,22 @@ pub fn import_smiles(
     if created.is_empty() {
         return Err("No atoms parsed from SMILES.".into());
     }
+    if let Some(rnum) = ring_open.keys().min() {
+        return Err(format!("Ring {} is opened but never closed", rnum));
+    }
+
+    // Two aromatic rings joined without '-' (c1ccccc1c1ccccc1) are linked by a single bond
+    for (a, b) in inferred_aromatic {
+        if !connected_without_bond(page, a, b) {
+            page.add_bond(a, b, BondOrder::Single);
+        }
+    }
+    // Declared last, because adding bonds returns atoms to automatic hydrogen counting
+    for (id, h) in declared_h {
+        if let Some(a) = page.find_atom_mut(id) {
+            a.explicit_h = Some(h);
+        }
+    }
 
     // Generate clean initial 2D coordinates via BFS tree layout + clean_structure
     layout_imported_atoms(page, &created, center_x, center_y, bond_len);
@@ -181,6 +229,24 @@ pub fn import_smiles(
     clean_structure(page, bond_len, &sel);
 
     Ok(created)
+}
+
+/// Whether `a` and `b` stay connected once the bond between them is removed (it is in a ring).
+fn connected_without_bond(page: &Page, a: u64, b: u64) -> bool {
+    let mut seen = HashSet::from([a]);
+    let mut stack = vec![a];
+    while let Some(u) = stack.pop() {
+        for (v, _) in page.neighbors(u) {
+            if (u == a && v == b) || !seen.insert(v) {
+                continue;
+            }
+            if v == b {
+                return true;
+            }
+            stack.push(v);
+        }
+    }
+    false
 }
 
 fn parse_organic_atom(slice: &[char]) -> Result<(String, bool, usize), String> {
@@ -203,58 +269,92 @@ fn parse_organic_atom(slice: &[char]) -> Result<(String, bool, usize), String> {
             return Ok((two, false, 2));
         }
     }
+    if lookup_element(&c0.to_string()).is_none() {
+        return Err(format!("Unknown element '{}'", c0));
+    }
     Ok((c0.to_string(), false, 1))
 }
 
-fn parse_bracket_atom(inner: &str) -> Result<(String, Option<u16>, i8, bool), String> {
+struct BracketAtom {
+    element: String,
+    aromatic: bool,
+    isotope: Option<u16>,
+    hydrogens: u8,
+    charge: i8,
+    map_number: Option<u32>,
+}
+
+/// Parse the inside of a bracket atom: isotope, symbol, chirality, hydrogens, charge, atom class.
+fn parse_bracket_atom(inner: &str) -> Result<BracketAtom, String> {
+    let invalid = || format!("Invalid bracket atom '[{}]'", inner);
     let cs: Vec<char> = inner.chars().collect();
     let mut i = 0;
-    let mut iso_str = String::new();
-    while i < cs.len() && cs[i].is_ascii_digit() {
-        iso_str.push(cs[i]);
-        i += 1;
-    }
-    let iso = if iso_str.is_empty() {
-        None
-    } else {
-        iso_str.parse::<u16>().ok()
+    let number = |i: &mut usize| -> Option<u32> {
+        let start = *i;
+        while *i < cs.len() && cs[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        cs[start..*i].iter().collect::<String>().parse().ok()
     };
-    if i >= cs.len() {
-        return Err(format!("Empty bracket atom '[{}]'", inner));
-    }
-    let is_arom = cs[i].is_ascii_lowercase();
-    let mut sym = String::new();
-    sym.push(cs[i].to_ascii_uppercase());
+
+    let isotope = number(&mut i).and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0);
+
+    let first = *cs.get(i).filter(|c| c.is_ascii_alphabetic()).ok_or_else(invalid)?;
+    let aromatic = first.is_ascii_lowercase();
+    let mut element = first.to_ascii_uppercase().to_string();
     i += 1;
-    if i < cs.len() && cs[i].is_ascii_lowercase() {
-        sym.push(cs[i]);
+    if let Some(c) = cs.get(i).filter(|c| c.is_ascii_lowercase()) {
+        element.push(*c);
         i += 1;
     }
-    let mut charge: i8 = 0;
-    while i < cs.len() {
-        match cs[i] {
-            '+' => {
-                i += 1;
-                if i < cs.len() && cs[i].is_ascii_digit() {
-                    charge = charge.saturating_add(cs[i].to_digit(10).unwrap() as i8);
-                    i += 1;
-                } else {
-                    charge = charge.saturating_add(1);
-                }
-            }
-            '-' => {
-                i += 1;
-                if i < cs.len() && cs[i].is_ascii_digit() {
-                    charge = charge.saturating_sub(cs[i].to_digit(10).unwrap() as i8);
-                    i += 1;
-                } else {
-                    charge = charge.saturating_sub(1);
-                }
-            }
-            _ => i += 1,
+    if lookup_element(&element).is_none() {
+        return Err(format!("Unknown element '{}' in '[{}]'", element, inner));
+    }
+
+    // Chirality is recognised but not stored: @, @@, @TH1, @SP2...
+    if cs.get(i) == Some(&'@') {
+        while cs.get(i) == Some(&'@') {
+            i += 1;
+        }
+        let class: String = cs[i..].iter().take(2).collect();
+        if matches!(class.as_str(), "TH" | "AL" | "SP" | "TB" | "OH") {
+            i += 2;
+            number(&mut i);
         }
     }
-    Ok((sym, iso, charge.clamp(-8, 8), is_arom))
+
+    let mut hydrogens = 0;
+    if cs.get(i) == Some(&'H') {
+        i += 1;
+        hydrogens = number(&mut i).unwrap_or(1).min(8) as u8;
+    }
+
+    let mut charge = 0i32;
+    while let Some(sign) = cs.get(i).and_then(|c| match c {
+        '+' => Some(1),
+        '-' => Some(-1),
+        _ => None,
+    }) {
+        i += 1;
+        charge += sign * number(&mut i).unwrap_or(1).min(8) as i32;
+    }
+
+    let mut map_number = None;
+    if cs.get(i) == Some(&':') {
+        i += 1;
+        map_number = Some(number(&mut i).ok_or_else(invalid)?).filter(|n| *n > 0);
+    }
+    if i != cs.len() {
+        return Err(invalid());
+    }
+    Ok(BracketAtom {
+        element,
+        aromatic,
+        isotope,
+        hydrogens,
+        charge: charge.clamp(-8, 8) as i8,
+        map_number,
+    })
 }
 
 fn layout_imported_atoms(page: &mut Page, ids: &[u64], cx: f32, cy: f32, bond_len: f32) {
@@ -337,6 +437,7 @@ fn layout_imported_atoms(page: &mut Page, ids: &[u64], cx: f32, cy: f32, bond_le
 }
 
 /// Generate a SMILES string for the current page (or selected atoms).
+/// Aromatic atoms are written in lowercase. Stereochemistry is not written.
 pub fn export_smiles(page: &Page, selected: &HashSet<u64>) -> String {
     let scope: Vec<u64> = page
         .atoms
@@ -348,6 +449,17 @@ pub fn export_smiles(page: &Page, selected: &HashSet<u64>) -> String {
         return String::new();
     }
     let scope_set: HashSet<u64> = scope.iter().copied().collect();
+    let aromatic: HashSet<u64> = page
+        .bonds
+        .iter()
+        .filter(|b| b.order == BondOrder::Aromatic)
+        .flat_map(|b| [b.a, b.b])
+        .filter(|id| {
+            page.find_atom(*id).is_some_and(|a| {
+                matches!(a.element.as_str(), "B" | "C" | "N" | "O" | "P" | "S" | "Se" | "As")
+            })
+        })
+        .collect();
 
     // First pass: DFS to find back-edges (ring closures)
     let mut visited = HashSet::new();
@@ -401,50 +513,24 @@ pub fn export_smiles(page: &Page, selected: &HashSet<u64>) -> String {
     let mut emitted = HashSet::new();
     let mut out_parts = Vec::new();
 
+    struct Graph<'a> {
+        page: &'a Page,
+        scope: &'a HashSet<u64>,
+        aromatic: &'a HashSet<u64>,
+        ring_closures: &'a HashMap<(u64, u64), u32>,
+    }
+
     fn emit_dfs(
         u: u64,
         from: Option<u64>,
-        page: &Page,
-        scope: &HashSet<u64>,
+        graph: &Graph,
         emitted: &mut HashSet<u64>,
-        ring_closures: &HashMap<(u64, u64), u32>,
         buf: &mut String,
     ) {
+        let Graph { page, scope, aromatic, ring_closures } = *graph;
         emitted.insert(u);
         if let Some(a) = page.find_atom(u) {
-            let needs_bracket = a.charge != 0
-                || a.isotope.is_some()
-                || !matches!(
-                    a.element.as_str(),
-                    "B" | "C" | "N" | "O" | "P" | "S" | "F" | "Cl" | "Br" | "I"
-                );
-            if needs_bracket {
-                buf.push('[');
-                if let Some(iso) = a.isotope {
-                    buf.push_str(&iso.to_string());
-                }
-                buf.push_str(&a.element);
-                let ih = implicit_hydrogens(page, a);
-                if ih == 1 {
-                    buf.push('H');
-                } else if ih > 1 {
-                    buf.push_str(&format!("H{}", ih));
-                }
-                if a.charge > 0 {
-                    buf.push('+');
-                    if a.charge > 1 {
-                        buf.push_str(&a.charge.to_string());
-                    }
-                } else if a.charge < 0 {
-                    buf.push('-');
-                    if a.charge < -1 {
-                        buf.push_str(&(-a.charge).to_string());
-                    }
-                }
-                buf.push(']');
-            } else {
-                buf.push_str(&a.element);
-            }
+            buf.push_str(&atom_smiles(page, a, aromatic.contains(&u)));
         }
 
         // Emit ring digits attached to u
@@ -456,7 +542,7 @@ pub fn export_smiles(page: &Page, selected: &HashSet<u64>) -> String {
             let key = if u < v { (u, v) } else { (v, u) };
             if let Some(&rnum) = ring_closures.get(&key) {
                 if !emitted.contains(&v) {
-                    buf.push_str(bond_smiles_char(bd.order));
+                    buf.push_str(bond_smiles(bd.order, aromatic.contains(&u) && aromatic.contains(&v)));
                 }
                 if rnum >= 10 {
                     buf.push_str(&format!("%{}", rnum));
@@ -483,50 +569,130 @@ pub fn export_smiles(page: &Page, selected: &HashSet<u64>) -> String {
             if !is_last {
                 buf.push('(');
             }
-            buf.push_str(bond_smiles_char(*order));
-            emit_dfs(*v, Some(u), page, scope, emitted, ring_closures, buf);
+            buf.push_str(bond_smiles(*order, aromatic.contains(&u) && aromatic.contains(v)));
+            emit_dfs(*v, Some(u), graph, emitted, buf);
             if !is_last {
                 buf.push(')');
             }
         }
     }
 
+    let graph = Graph {
+        page,
+        scope: &scope_set,
+        aromatic: &aromatic,
+        ring_closures: &ring_closures,
+    };
     for &id in &scope {
         if !emitted.contains(&id) {
             let mut s = String::new();
-            emit_dfs(
-                id,
-                None,
-                page,
-                &scope_set,
-                &mut emitted,
-                &ring_closures,
-                &mut s,
-            );
+            emit_dfs(id, None, &graph, &mut emitted, &mut s);
             out_parts.push(s);
         }
     }
     out_parts.join(".")
 }
 
-fn bond_smiles_char(order: BondOrder) -> &'static str {
+fn bond_smiles(order: BondOrder, between_aromatic: bool) -> &'static str {
     match order {
+        BondOrder::Single | BondOrder::Coordinating if between_aromatic => "-",
         BondOrder::Single | BondOrder::Coordinating => "",
         BondOrder::Double => "=",
         BondOrder::Triple => "#",
+        BondOrder::Aromatic if between_aromatic => "",
         BondOrder::Aromatic => ":",
     }
 }
 
+/// One SMILES atom, in brackets whenever a reader would otherwise infer another hydrogen count.
+fn atom_smiles(page: &Page, a: &Atom, aromatic: bool) -> String {
+    let symbol = if aromatic { a.element.to_ascii_lowercase() } else { a.element.clone() };
+    let h = implicit_hydrogens(page, a);
+    let inferred_h = if a.custom_label.is_some() {
+        Some(h)
+    } else {
+        smiles_inferred_hydrogens(page, a, aromatic)
+    };
+    if a.charge == 0 && a.isotope.is_none() && a.map_number.is_none() && inferred_h == Some(h) {
+        return symbol;
+    }
+
+    let mut out = String::from("[");
+    if let Some(iso) = a.isotope {
+        out.push_str(&iso.to_string());
+    }
+    out.push_str(&symbol);
+    match h {
+        0 => {}
+        1 => out.push('H'),
+        n => out.push_str(&format!("H{}", n)),
+    }
+    match a.charge {
+        0 => {}
+        1 => out.push('+'),
+        -1 => out.push('-'),
+        c => out.push_str(&format!("{:+}", c)),
+    }
+    if let Some(n) = a.map_number {
+        out.push_str(&format!(":{}", n));
+    }
+    out.push(']');
+    out
+}
+
+/// Hydrogens a SMILES reader assumes for an atom written without brackets.
+/// `None` when the element must always be written in brackets.
+fn smiles_inferred_hydrogens(page: &Page, a: &Atom, aromatic: bool) -> Option<u8> {
+    let valences: &[i32] = match a.element.as_str() {
+        "B" => &[3],
+        "C" => &[4],
+        "N" | "P" => &[3, 5],
+        "O" => &[2],
+        "S" => &[2, 4, 6],
+        "F" | "Cl" | "Br" | "I" => &[1],
+        _ => return None,
+    };
+    if aromatic {
+        if a.element != "C" {
+            return Some(0);
+        }
+        let sigma: i32 = page
+            .neighbors(a.id)
+            .iter()
+            .map(|(_, b)| match b.order {
+                BondOrder::Aromatic => 1,
+                other => other.valence_contribution() as i32,
+            })
+            .sum();
+        return Some((3 - sigma).max(0) as u8);
+    }
+    let used = bond_order_sum(page, a.id);
+    Some(valences.iter().find(|v| **v >= used).map_or(0, |v| (v - used) as u8))
+}
+
+/// Largest atom or bond count that fits the three-digit V2000 counts line.
+const V2000_MAX: usize = 999;
+
 /// Export current page to MDL Molfile V2000 (.mol) format.
-pub fn export_mol_v2000(page: &Page) -> String {
+/// Aromatic bonds are written in a Kekulé form, because type 4 is reserved for queries.
+pub fn export_mol_v2000(page: &Page) -> Result<String, String> {
+    if page.atoms.len() > V2000_MAX || page.bonds.len() > V2000_MAX {
+        return Err(format!(
+            "\"{}\" has {} atoms and {} bonds. The MOL V2000 format allows at most {} of each.",
+            page.name,
+            page.atoms.len(),
+            page.bonds.len(),
+            V2000_MAX
+        ));
+    }
+    let kekule = kekule_double_bonds(page, None);
     let mut out = String::new();
-    out.push_str(&format!("{}\n", page.name));
+    out.push_str(&format!("{}\n", page.name.replace(['\r', '\n'], " ")));
     out.push_str("  CheMol 1.0            2D\n\n");
     out.push_str(&format!(
         "{:>3}{:>3}  0  0  0  0  0  0  0  0999 V2000\n",
-        page.atoms.len().min(999),
-        page.bonds.len().min(999)
+        page.atoms.len(),
+        page.bonds.len()
     ));
 
     let scale = 1.5 / DEFAULT_BOND_LENGTH;
@@ -556,9 +722,21 @@ pub fn export_mol_v2000(page: &Page) -> String {
             -3 => 7,
             _ => 0,
         };
+        // The valence field is only needed when readers would infer another hydrogen count
+        let h = implicit_hydrogens(page, a);
+        let mut automatic = a.clone();
+        automatic.explicit_valence = None;
+        let valence = if a.custom_label.is_some() || h == default_hydrogens(page, &automatic) {
+            0
+        } else {
+            match bond_order_sum(page, a.id) + h as i32 {
+                0 => 15, // V2000 code for a valence of zero
+                v => v.min(14),
+            }
+        };
         out.push_str(&format!(
-            "{:>10.4}{:>10.4}{:>10.4} {:<3} 0{:>3}  0  0  0  0  0  0  0  0  0  0\n",
-            x, y, z, a.element, chg_code
+            "{:>10.4}{:>10.4}{:>10.4} {:<3} 0{:>3}  0  0  0{:>3}  0  0  0  0  0  0\n",
+            x, y, z, a.element, chg_code, valence
         ));
     }
 
@@ -570,7 +748,8 @@ pub fn export_mol_v2000(page: &Page) -> String {
             BondOrder::Single => 1,
             BondOrder::Double => 2,
             BondOrder::Triple => 3,
-            BondOrder::Aromatic => 4,
+            BondOrder::Aromatic if kekule.contains(&b.id) => 2,
+            BondOrder::Aromatic => 1,
             BondOrder::Coordinating => 1,
         };
         let stereo = match b.stereo {
@@ -582,25 +761,49 @@ pub fn export_mol_v2000(page: &Page) -> String {
         out.push_str(&format!("{:>3}{:>3}{:>3}{:>3}  0  0  0\n", i1, i2, btype, stereo));
     }
 
-    // M  CHG lines for exact charges
-    let charged: Vec<(usize, i8)> = page
+    push_atom_property(&mut out, "CHG", page, |a| (a.charge != 0).then_some(a.charge as i32));
+    push_atom_property(&mut out, "RAD", page, |a| match a.radical {
+        RadicalKind::None => None,
+        RadicalKind::SingletBiradical => Some(1),
+        RadicalKind::Monoradical | RadicalKind::RadicalCation | RadicalKind::RadicalAnion => Some(2),
+        RadicalKind::TripletBiradical => Some(3),
+    });
+    push_atom_property(&mut out, "ISO", page, |a| a.isotope.map(i32::from));
+    out.push_str("M  END\n");
+    Ok(out)
+}
+
+/// Append `M  <tag>` property lines (at most eight atoms each) for the atoms that have a value.
+fn push_atom_property(out: &mut String, tag: &str, page: &Page, value: impl Fn(&Atom) -> Option<i32>) {
+    let entries: Vec<(usize, i32)> = page
         .atoms
         .iter()
         .enumerate()
-        .filter(|(_, a)| a.charge != 0)
-        .map(|(i, a)| (i + 1, a.charge))
+        .filter_map(|(i, a)| value(a).map(|v| (i + 1, v)))
         .collect();
-    if !charged.is_empty() {
-        for chunk in charged.chunks(8) {
-            out.push_str(&format!("M  CHG{:>3}", chunk.len()));
-            for (idx, chg) in chunk {
-                out.push_str(&format!(" {:>3} {:>3}", idx, chg));
-            }
-            out.push('\n');
+    for chunk in entries.chunks(8) {
+        out.push_str(&format!("M  {}{:>3}", tag, chunk.len()));
+        for (idx, v) in chunk {
+            out.push_str(&format!(" {:>3} {:>3}", idx, v));
         }
+        out.push('\n');
     }
-    out.push_str("M  END\n");
-    out
+}
+
+/// Read the `(atom index, value)` pairs of an `M  <tag>` line. Indices are zero-based.
+fn atom_property_pairs(line: &str, tag: &str, n_atoms: usize) -> Option<Vec<(usize, i32)>> {
+    let rest = line.strip_prefix("M  ")?.strip_prefix(tag)?;
+    let nums: Vec<i32> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+    let (count, pairs) = nums.split_first()?;
+    Some(
+        pairs
+            .chunks(2)
+            .filter(|p| p.len() == 2)
+            .take(usize::try_from(*count).unwrap_or(0))
+            .filter_map(|p| Some((usize::try_from(p[0]).ok()?.checked_sub(1)?, p[1])))
+            .filter(|(i, _)| *i < n_atoms)
+            .collect(),
+    )
 }
 
 /// Import an MDL Molfile V2000 (.mol) text onto `page`.
@@ -616,15 +819,16 @@ pub fn import_mol_v2000(
         return Err("MOL file too short (needs at least 4 lines).".into());
     }
     let counts = lines[3];
-    if counts.len() < 6 {
-        return Err("Invalid MOL counts line.".into());
+    if counts.contains("V3000") {
+        return Err("This is a MOL V3000 file. Only V2000 is supported for now.".into());
     }
-    let n_atoms: usize = counts[0..3]
-        .trim()
+    let count_field = |range: std::ops::Range<usize>| {
+        counts.get(range).ok_or("Invalid MOL counts line.").map(str::trim)
+    };
+    let n_atoms: usize = count_field(0..3)?
         .parse()
         .map_err(|_| "Cannot parse atom count in MOL counts line.")?;
-    let n_bonds: usize = counts[3..6]
-        .trim()
+    let n_bonds: usize = count_field(3..6)?
         .parse()
         .map_err(|_| "Cannot parse bond count in MOL counts line.")?;
 
@@ -632,7 +836,8 @@ pub fn import_mol_v2000(
         return Err("MOL file truncated before end of atom/bond blocks.".into());
     }
 
-    let mut raw_atoms = Vec::with_capacity(n_atoms);
+    let mut raw_atoms: Vec<(Atom, i32)> = Vec::with_capacity(n_atoms);
+    let mut coords: Vec<(f32, f32, f32)> = Vec::with_capacity(n_atoms);
     for i in 0..n_atoms {
         let l = lines[4 + i];
         let parts: Vec<&str> = l.split_whitespace().collect();
@@ -653,7 +858,24 @@ pub fn import_mol_v2000(
             7 => -3,
             _ => 0,
         };
-        raw_atoms.push((x, y, z, el, chg));
+        let radical = if chg_code == 4 { RadicalKind::Monoradical } else { RadicalKind::None };
+        let mass_diff: i32 = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let valence: i32 = parts.get(9).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let (el, isotope) = match el.as_str() {
+            "D" => ("H".to_string(), Some(2)),
+            "T" => ("H".to_string(), Some(3)),
+            _ => {
+                let nominal = lookup_element(&el).map_or(0, |e| e.nominal_mass as i32);
+                let labelled = (mass_diff != 0 && nominal > 0).then_some(nominal + mass_diff);
+                (el, labelled.and_then(|m| u16::try_from(m).ok()))
+            }
+        };
+        coords.push((x, y, z));
+        let mut atom = Atom::new(0, el, 0.0, 0.0);
+        atom.charge = chg;
+        atom.radical = radical;
+        atom.isotope = isotope;
+        raw_atoms.push((atom, valence));
     }
 
     // Determine natural bond scale from MOL bonds
@@ -661,7 +883,7 @@ pub fn import_mol_v2000(
     let mut raw_bonds = Vec::with_capacity(n_bonds);
     for i in 0..n_bonds {
         let l = lines[4 + n_atoms + i];
-        let (a1, a2, bt, st) = if l.len() >= 12 {
+        let (a1, a2, bt, st) = if l.len() >= 12 && l.is_ascii() {
             let a1 = l[0..3].trim().parse::<usize>().unwrap_or(0);
             let a2 = l[3..6].trim().parse::<usize>().unwrap_or(0);
             let bt = l[6..9].trim().parse::<u8>().unwrap_or(1);
@@ -677,8 +899,8 @@ pub fn import_mol_v2000(
             )
         };
         if a1 >= 1 && a1 <= n_atoms && a2 >= 1 && a2 <= n_atoms {
-            let d = ((raw_atoms[a1 - 1].0 - raw_atoms[a2 - 1].0).powi(2)
-                + (raw_atoms[a1 - 1].1 - raw_atoms[a2 - 1].1).powi(2))
+            let d = ((coords[a1 - 1].0 - coords[a2 - 1].0).powi(2)
+                + (coords[a1 - 1].1 - coords[a2 - 1].1).powi(2))
             .sqrt();
             if d > 1e-3 {
                 lengths.push(d);
@@ -693,17 +915,19 @@ pub fn import_mol_v2000(
         lengths.iter().sum::<f32>() / lengths.len() as f32
     };
     let scale = bond_len / avg_len.max(0.1);
-    let mx = raw_atoms.iter().map(|a| a.0).sum::<f32>() / raw_atoms.len().max(1) as f32;
-    let my = raw_atoms.iter().map(|a| a.1).sum::<f32>() / raw_atoms.len().max(1) as f32;
+    let mx = coords.iter().map(|a| a.0).sum::<f32>() / coords.len().max(1) as f32;
+    let my = coords.iter().map(|a| a.1).sum::<f32>() / coords.len().max(1) as f32;
 
     let mut ids = Vec::with_capacity(n_atoms);
-    for (x, y, z, el, chg) in raw_atoms {
-        let id = page.add_atom(el, center_x + (x - mx) * scale, center_y - (y - my) * scale);
-        if let Some(a) = page.find_atom_mut(id) {
-            a.z = z * scale;
-            a.charge = chg;
-        }
-        ids.push(id);
+    let mut valences = Vec::with_capacity(n_atoms);
+    for ((mut atom, valence), (x, y, z)) in raw_atoms.into_iter().zip(coords) {
+        atom.id = page.alloc_id();
+        atom.x = center_x + (x - mx) * scale;
+        atom.y = center_y - (y - my) * scale;
+        atom.z = z * scale;
+        ids.push(atom.id);
+        valences.push(valence);
+        page.atoms.push(atom);
     }
 
     for (i1, i2, bt, st) in raw_bonds {
@@ -725,31 +949,83 @@ pub fn import_mol_v2000(
         }
     }
 
-    // Parse M  CHG overrides
+    // Property lines supersede every charge, radical or isotope in the atom block
+    let mut props: Vec<(&str, usize, i32)> = Vec::new();
+    let mut has_charge_or_radical = false;
+    let mut has_isotope = false;
     for l in &lines[4 + n_atoms + n_bonds..] {
-        if let Some(rest) = l.strip_prefix("M  CHG") {
-            let nums: Vec<i32> = rest
-                .split_whitespace()
-                .filter_map(|t| t.parse::<i32>().ok())
-                .collect();
-            if nums.len() >= 3 {
-                let cnt = nums[0] as usize;
-                for k in 0..cnt {
-                    if 1 + 2 * k + 1 < nums.len() {
-                        let aidx = nums[1 + 2 * k] as usize;
-                        let chg = nums[1 + 2 * k + 1] as i8;
-                        if aidx >= 1 && aidx <= ids.len() {
-                            if let Some(a) = page.find_atom_mut(ids[aidx - 1]) {
-                                a.charge = chg.clamp(-8, 8);
-                            }
-                        }
-                    }
+        if l.starts_with("M  END") {
+            break;
+        }
+        for tag in ["CHG", "RAD", "ISO"] {
+            if let Some(pairs) = atom_property_pairs(l, tag, n_atoms) {
+                has_charge_or_radical |= tag != "ISO";
+                has_isotope |= tag == "ISO";
+                props.extend(pairs.into_iter().map(|(i, v)| (tag, i, v)));
+            }
+        }
+    }
+    for id in &ids {
+        if let Some(a) = page.find_atom_mut(*id) {
+            if has_charge_or_radical {
+                a.charge = 0;
+                a.radical = RadicalKind::None;
+            }
+            if has_isotope && a.element != "H" {
+                a.isotope = None;
+            }
+        }
+    }
+    for (tag, i, v) in props {
+        let Some(a) = page.find_atom_mut(ids[i]) else {
+            continue;
+        };
+        match tag {
+            "CHG" => a.charge = v.clamp(-8, 8) as i8,
+            "RAD" => {
+                a.radical = match v {
+                    1 => RadicalKind::SingletBiradical,
+                    2 => RadicalKind::Monoradical,
+                    3 => RadicalKind::TripletBiradical,
+                    _ => RadicalKind::None,
                 }
             }
+            _ => a.isotope = u16::try_from(v).ok().filter(|m| *m > 0),
+        }
+    }
+
+    // A declared valence fixes the hydrogen count
+    let declared: Vec<(u64, u8)> = ids
+        .iter()
+        .zip(valences)
+        .filter(|(_, v)| (1..=15).contains(v))
+        .map(|(id, v)| {
+            let total = if v == 15 { 0 } else { v };
+            (*id, (total - bond_order_sum(page, *id)).clamp(0, 8) as u8)
+        })
+        .collect();
+    for (id, h) in declared {
+        if let Some(a) = page.find_atom_mut(id) {
+            a.explicit_h = Some(h);
         }
     }
 
     Ok(ids)
+}
+
+/// Escape text for use inside an XML element, dropping control characters XML does not allow.
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Export the current page as a clean scalable SVG string honoring StructureStyle (margin, font, thickness, color scheme).
@@ -867,7 +1143,7 @@ pub fn export_svg(page: &Page, style: &StructureStyle) -> String {
         };
         svg.push_str(&format!(
             "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"#ffffff\"/>\n<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"{}\" font-size=\"{:.1}\" font-weight=\"bold\" text-anchor=\"middle\" fill=\"{}\">{}</text>\n",
-            a.x, a.y, fsize * 0.72, a.x, a.y + fsize * 0.35, font_fam, fsize, col_hex, label
+            a.x, a.y, fsize * 0.72, a.x, a.y + fsize * 0.35, font_fam, fsize, col_hex, escape_xml(&label)
         ));
     }
 
@@ -876,14 +1152,14 @@ pub fn export_svg(page: &Page, style: &StructureStyle) -> String {
 }
 
 /// Export all pages in a Document as a multi-record MDL SDfile (.sdf).
-pub fn export_sdf(doc: &Document) -> String {
+pub fn export_sdf(doc: &Document) -> Result<String, String> {
     let mut out = String::new();
     let empty_sel = HashSet::new();
     for page in &doc.pages {
         if page.atoms.is_empty() && doc.pages.len() > 1 {
             continue;
         }
-        out.push_str(&export_mol_v2000(page));
+        out.push_str(&export_mol_v2000(page)?);
         let props = calculate_properties(page, &empty_sel);
         out.push_str(&format!("> <PAGE_NAME>\n{}\n\n", page.name));
         if !props.formula_plain.is_empty() {
@@ -896,10 +1172,10 @@ pub fn export_sdf(doc: &Document) -> String {
         out.push_str("$$$$\n");
     }
     if out.is_empty() {
-        out.push_str(&export_mol_v2000(doc.page()));
+        out.push_str(&export_mol_v2000(doc.page())?);
         out.push_str("$$$$\n");
     }
-    out
+    Ok(out)
 }
 
 /// Import a multi-record MDL SDfile (.sdf) into a list of Pages (one per record).
@@ -911,7 +1187,12 @@ pub fn import_sdf(
 ) -> Result<Vec<Page>, String> {
     let mut pages = Vec::new();
     for (idx, chunk) in sdf_text.split("$$$$").enumerate() {
-        let trimmed = chunk.trim_matches(|c| c == '\r' || c == '\n');
+        // Drop only the end of the delimiter line: a record may start with a blank title
+        let trimmed = if idx == 0 {
+            chunk
+        } else {
+            chunk.split_once('\n').map_or("", |(_, rest)| rest)
+        };
         if trimmed.trim().is_empty() {
             continue;
         }
@@ -930,7 +1211,8 @@ pub fn import_sdf(
             }
         }
         let mut page = Page::new(page_name);
-        import_mol_v2000(&mut page, trimmed, center_x, center_y, bond_len)?;
+        import_mol_v2000(&mut page, trimmed, center_x, center_y, bond_len)
+            .map_err(|e| format!("Record {}: {}", idx + 1, e))?;
         pages.push(page);
     }
     if pages.is_empty() {
@@ -979,7 +1261,8 @@ pub fn import_smiles_file(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Page {}", idx + 1));
         let mut page = Page::new(name);
-        import_smiles(&mut page, smi, center_x, center_y, bond_len)?;
+        import_smiles(&mut page, smi, center_x, center_y, bond_len)
+            .map_err(|e| format!("Line {}: {}", idx + 1, e))?;
         pages.push(page);
     }
     if pages.is_empty() {

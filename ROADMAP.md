@@ -1,5 +1,7 @@
 # Roadmap de CheMol
 
+La sección 1 describe el estado de partida; las casillas de la sección 2 indican qué ya se resolvió.
+
 Estado de partida: v0.1.0, commit `6d2f959` (diciembre de 2026).
 
 CheMol se orienta principalmente a **investigación**, con **motor químico propio** y las dependencias mínimas.
@@ -65,17 +67,19 @@ Tamaño relativo: **S** (cambio localizado), **M** (varios módulos), **L** (sub
 
 ### 0.1.x: correcciones urgentes
 
-- [ ] **S** Respetar los H explícitos en SMILES; agregar `explicit_h: Option<u8>` a `Atom` con `#[serde(default)]` (Q1)
-- [ ] **M** Calcular los H de átomos aromáticos a partir de una asignación Kekulé (Q2, Q3)
-- [ ] **S** Marcar R/S como «experimental» y no asignar nada en caso de empate, hasta tener CIP real (Q4)
-- [ ] **S** Avisar al importar o exportar un SMILES cuya estereoquímica se vaya a perder (Q5)
-- [ ] **S** Tabla de masas isotópicas (Q6)
-- [ ] **S** MOL: escribir y leer `M  ISO` y `M  RAD`; rechazar V3000 y más de 999 átomos con un mensaje claro; eliminar el pánico (D3 a D6)
-- [ ] **S** Avisar antes de guardar en un formato con pérdida y no marcar el documento como guardado (D1)
-- [ ] **S** Corregir el estado de cambios al deshacer y rehacer (D2)
-- [ ] **S** Guardado atómico: archivo temporal y luego renombrar (D7)
-- [ ] **S** Corregir `Ctrl+Shift+Y`; escapar texto en SVG (F6, F2)
-- [ ] **S** CI en GitHub Actions con `clippy` y `test`
+- [x] **S** Respetar los H explícitos en SMILES; agregar `explicit_h: Option<u8>` a `Atom` con `#[serde(default)]` (Q1)
+- [x] **M** Calcular los H de átomos aromáticos a partir de una asignación Kekulé (Q2, Q3)
+- [x] **S** Marcar R/S como «experimental» y no asignar nada en caso de empate, hasta tener CIP real (Q4)
+- [x] **S** Avisar al importar o exportar un SMILES cuya estereoquímica se vaya a perder (Q5)
+- [x] **S** Tabla de masas isotópicas (Q6)
+- [x] **S** MOL: escribir y leer `M  ISO` y `M  RAD`; rechazar V3000 y más de 999 átomos con un mensaje claro; eliminar el pánico (D3 a D6)
+- [x] **S** Avisar antes de guardar en un formato con pérdida y no marcar el documento como guardado (D1)
+- [x] **S** Corregir el estado de cambios al deshacer y rehacer (D2)
+- [x] **S** Guardado atómico: archivo temporal y luego renombrar (D7)
+- [x] **S** Corregir `Ctrl+Shift+Y`; escapar texto en SVG (F6, F2)
+- [x] **S** CI en GitHub Actions con `clippy` y `test`
+
+Implementado en diciembre de 2026. Los tests están en `app/src/chemistry_tests.rs` y `app/src/app.rs`; la tabla de referencia, en `app/tests/data/`. Falta confirmar la primera ejecución de la CI.
 
 **Criterio de cierre:** cada problema de esta lista tiene un test de regresión, y una tabla de al menos 50 moléculas conocidas verifica fórmula y masa.
 
@@ -98,7 +102,7 @@ Tamaño relativo: **S** (cambio localizado), **M** (varios módulos), **L** (sub
 - [ ] **M** Percepción de anillos SSSR (Q7)
 - [ ] **M** Modelo de aromaticidad documentado, con Kekulización por emparejamiento en sistemas fusionados (Q3)
 - [ ] **L** Estereoquímica: reglas CIP jerárquicas para R/S, E/Z, y lectura y escritura en SMILES (Q4, Q5)
-- [ ] **M** SMILES canónico y con átomos aromáticos en minúscula
+- [ ] **M** SMILES canónico (los átomos aromáticos ya se escriben en minúscula)
 - [ ] **L** Nuevo layout 2D: plantillas para sistemas de anillos, ángulos ideales y resolución de choques (F4)
 - [ ] **M** Panel de validación: valencia, carga, estereocentros sin definir y enlaces superpuestos, con acceso directo a cada problema
 - [ ] **S** Patrón isotópico simulado y aductos `[M+Na]+`, `[M+K]+`, `[M+NH4]+`
@@ -128,6 +132,7 @@ Tamaño relativo: **S** (cambio localizado), **M** (varios módulos), **L** (sub
 
 ### 1.0: distribución estable
 
+- [ ] **S** Compilación en macOS: `main.rs` usa `winit` sin declararlo como dependencia; agregar macOS a la CI
 - [ ] **M** Paquetes para Linux, Windows y macOS, generados por CI
 - [ ] **S** Número de versión en `.chemol.json` y migraciones. Conviene agregar el campo ya en 0.1.x
 - [ ] **S** Carpeta de preferencias correcta en Windows; hoy depende de `HOME` o `XDG_CONFIG_HOME`

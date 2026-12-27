@@ -20,6 +20,12 @@ It is aimed mainly at research use. Its workflow is inspired by classic desktop 
   - `app/src/model.rs` — Core data model: `Document`, `Page`, `Atom`, `Bond`, `ReactionArrow`, `ReactionPlus`, `PolymerBracket`, `DrawObject`, `StructureStyle`, `PublisherGuideline`, `DisplayPreferences`.
   - `app/src/elements.rs` — Periodic table (`ElementInfo`, `ElementCategory`, `lookup_element`, `lookup_by_z`) with IUPAC atomic weights and default valences.
   - `app/src/chemistry.rs` — Valence and implicit hydrogen rules, small-ring detection, aromaticity conversion, molecular properties (formula, exact mass, ion *m/z*, elemental %, estimated physicochemical properties), 2D clean, 3D optimization/rotation, tautomers, stereo descriptors, renumbering, flips, and transforms.
+  - `app/src/aromaticity.rs` — Kekulé assignment by maximum matching and the aromatic/Kekulé toggle.
+  - `app/src/isotopes.rs` — Isotopic masses from NIST.
+  - `app/src/data_loss.rs` — What each interchange format cannot store. Update it when a format or the model changes.
+  - `app/src/storage.rs` — Atomic file writes. Use `write_atomic` instead of `std::fs::write` for user files.
+  - `app/src/ui/` — Dialogs extracted from `app.rs`.
+  - `app/src/chemistry_tests.rs` & `app/tests/data/` — Chemistry and format regression tests with PubChem reference values.
   - `app/src/templates.rs` — Built-in chemical template library (`Cycles`, `Chains`, `C-Groups`, `Miscellaneous`, `Amino Acids`, `Protecting Groups`) plus free placement, atom attachment, and bond fusion.
   - `app/src/formats.rs` — Parsers and exporters for `.chemol.json` (and `.molsketch.json`), SMILES, MOL V2000, SDF, XYZ (with automatic bond perception), SVG, and PNG (custom software rasterizer).
   - `app/src/render.rs` — `ViewTransform`, `render_canvas`, atom/bond/stereo/arrow/vector rendering, style preview rendering, and custom vector `ToolIcon` painting.

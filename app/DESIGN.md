@@ -26,7 +26,7 @@ Principles 1 to 3 are goals that the current version does not fully meet; the ro
 | Negative ions | `m/z = M/z + mₑ` | Gain of one electron per charge |
 | `[M+H]⁺`, `[M−H]⁻` | Add or remove ¹H, then apply the electron correction | Definition |
 
-**Known gap:** isotope labels use the integer mass number instead of the exact isotopic mass, and do not affect formula weight.
+Isotope labels replace the element's mass with the isotopic mass from NIST (`isotopes.rs`), in both the exact mass and the formula weight. A mass number missing from that table falls back to the integer.
 
 ## 3. Valence and hydrogens
 
@@ -37,19 +37,27 @@ Principles 1 to 3 are goals that the current version does not fully meet; the ro
 - An explicit valence set by the user overrides the standard valences.
 - Input limits: valence 0 to 8, charge −8 to +8, mass number 1 to 999.
 
-**Known gap:** aromatic bonds count as 1.5 and the sum is rounded up, which gives wrong hydrogen counts for some heteroaromatic rings.
+- Aromatic bonds are resolved to a Kekulé form before counting. `aromaticity.rs` finds a maximum matching over the whole fused system and serves carbons first, so a leftover nitrogen becomes N–H, as in pyrrole.
+- A hydrogen count declared by an imported file (`[nH]`, or the MOL valence field) overrides the rules until the atom or its bonds are edited.
 
 ## 4. Structure operations
 
 | Operation | Method |
 |---|---|
 | Ring detection | Shortest cycle through each bond, 3 to 8 members |
-| Aromatic rings | Six-membered with three double bonds; five-membered with two double bonds and N, O or S |
+| Aromatic rings | Six atoms that all carry a ring double or aromatic bond; five atoms where the only one without it is N, O, S or Se |
 | 2D clean | Iterative relaxation of bond lengths, ring shape, angles and overlaps; keeps the centroid |
 | 3D optimization | Geometric relaxation. It is not a force field and gives no energies |
 | Tautomers | Single keto–enol or amide–imidic switch |
-| R/S descriptors | Simplified priority by atomic number of the direct neighbours. **Not full CIP; do not publish without checking** |
+| R/S descriptors | Experimental. Ranks direct neighbours by atomic number; when two tie, no descriptor is given. Full CIP is planned |
 | XYZ import | Bonds inferred from interatomic distances and covalent radii |
+
+### File formats
+
+- MOL and SDF are V2000 only, up to 999 atoms and bonds, and are written in Kekulé form.
+- SMILES does not carry stereochemistry yet, in either direction. The application warns about it.
+- `data_loss.rs` lists what each format would drop. Saving with losses asks first and leaves the document marked as unsaved.
+- Files are written to a temporary file and then renamed (`storage.rs`).
 
 ## 5. Estimated properties
 

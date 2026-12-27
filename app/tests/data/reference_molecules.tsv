@@ -1,0 +1,71 @@
+# name<TAB>SMILES<TAB>formula<TAB>monoisotopic mass<TAB>molecular weight
+# Reference values computed by PubChem PUG REST from each SMILES (retrieved 2026-12-27).
+benzene	c1ccccc1	C6H6	78.0469501915	78.11
+toluene	Cc1ccccc1	C7H8	92.0626002553	92.14
+pyridine	c1ccncc1	C5H5N	79.042199164	79.10
+pyridine N-oxide	[O-][n+]1ccccc1	C5H5NO	95.037113783	95.10
+pyrrole	c1cc[nH]c1	C4H5N	67.042199164	67.09
+furan	c1ccoc1	C4H4O	68.026214747	68.07
+thiophene	c1ccsc1	C4H4S	84.00337130	84.14
+selenophene	c1cc[se]c1	C4H4Se	131.947822	131.05
+imidazole	c1c[nH]cn1	C3H4N2	68.037448136	68.08
+pyrazole	c1cn[nH]c1	C3H4N2	68.037448136	68.08
+oxazole	c1cocn1	C3H3NO	69.021463719	69.06
+thiazole	c1cscn1	C3H3NS	84.99862027	85.13
+tetrazole	c1nnn[nH]1	CH2N4	70.02794608	70.05
+pyrimidine	c1cncnc1	C4H4N2	80.037448136	80.09
+indole	c1ccc2[nH]ccc2c1	C8H7N	117.057849228	117.15
+isoindole	c1ccc2c[nH]cc2c1	C8H7N	117.057849228	117.15
+indolizine	c1ccn2cccc2c1	C8H7N	117.057849228	117.15
+benzimidazole	c1ccc2[nH]cnc2c1	C7H6N2	118.053098200	118.14
+benzothiophene	c1ccc2sccc2c1	C8H6S	134.01902136	134.20
+carbazole	c1ccc2c(c1)[nH]c1ccccc12	C12H9N	167.073499291	167.21
+quinoline	c1ccc2ncccc2c1	C9H7N	129.057849228	129.16
+naphthalene	c1ccc2ccccc2c1	C10H8	128.0626002553	128.17
+azulene	c1ccc2cccc2cc1	C10H8	128.0626002553	128.17
+anthracene	c1ccc2cc3ccccc3cc2c1	C14H10	178.078250319	178.23
+phenanthrene	c1ccc2c(c1)ccc1ccccc12	C14H10	178.078250319	178.23
+pyrene	c1cc2ccc3cccc4ccc(c1)c2c34	C16H10	202.078250319	202.25
+biphenyl	c1ccc(-c2ccccc2)cc1	C12H10	154.078250319	154.21
+purine	c1ncc2[nH]cnc2n1	C5H4N4	120.04359614	120.11
+adenine	Nc1ncnc2[nH]cnc12	C5H5N5	135.05449518	135.13
+guanine	Nc1nc2[nH]cnc2c(=O)[nH]1	C5H5N5O	151.04940980	151.13
+uracil	O=c1cc[nH]c(=O)[nH]1	C4H4N2O2	112.02727737	112.09
+cytosine	Nc1cc[nH]c(=O)n1	C4H5N3O	111.043261791	111.10
+caffeine	Cn1cnc2c1c(=O)n(C)c(=O)n2C	C8H10N4O2	194.08037557	194.19
+aspirin	CC(=O)Oc1ccccc1C(=O)O	C9H8O4	180.04225873	180.16
+paracetamol	CC(=O)Nc1ccc(O)cc1	C8H9NO2	151.063328529	151.16
+ibuprofen	CC(C)Cc1ccc(C(C)C(=O)O)cc1	C13H18O2	206.130679812	206.28
+nicotine	CN1CCCC1c1cccnc1	C10H14N2	162.115698455	162.23
+histidine	NC(Cc1c[nH]cn1)C(=O)O	C6H9N3O2	155.06947654	155.15
+tryptophan	NC(Cc1c[nH]c2ccccc12)C(=O)O	C11H12N2O2	204.08987763	204.22
+serotonin	NCCc1c[nH]c2ccc(O)cc12	C10H12N2O	176.094963010	176.21
+sildenafil	CCCc1nn(C)c2c1nc([nH]c2=O)-c1cc(ccc1OCC)S(=O)(=O)N1CCN(C)CC1	C22H30N6O4S	474.20492463	474.6
+imatinib	Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc1nccc(-c2cccnc2)n1	C29H31N7O	493.25900864	493.6
+atorvastatin	CC(C)c1c(C(=O)Nc2ccccc2)c(-c2ccccc2)c(-c2ccc(F)cc2)n1CCC(O)CC(O)CC(=O)O	C33H35FN2O5	558.25300038	558.6
+omeprazole	COc1ccc2[nH]c(S(=O)Cc3ncc(C)c(OC)c3C)nc2c1	C17H19N3O3S	345.11471265	345.4
+cholesterol	CC(C)CCCC(C)C1CCC2C3CC=C4CC(O)CCC4(C)C3CCC12C	C27H46O	386.354866087	386.7
+testosterone	CC12CCC3C(CCC4=CC(=O)CCC34C)C1CCC2O	C19H28O2	288.208930132	288.4
+penicillin G	CC1(C)SC2C(NC(=O)Cc3ccccc3)C(=O)N2C1C(=O)O	C16H18N2O4S	334.09872823	334.4
+glucose	OCC1OC(O)C(O)C(O)C1O	C6H12O6	180.06338810	180.16
+nitrobenzene	O=[N+]([O-])c1ccccc1	C6H5NO2	123.032028402	123.11
+phenylboronic acid	OB(O)c1ccccc1	C6H7BO2	122.0539096	121.93
+dimethyl sulfoxide	CS(C)=O	C2H6OS	78.01393598	78.14
+sulfuric acid	OS(=O)(=O)O	H2O4S	97.96737971	98.08
+phosphoric acid	OP(=O)(O)O	H3O4P	97.97689557	97.995
+acetonitrile	CC#N	C2H3N	41.026549100	41.05
+chloroform	ClC(Cl)Cl	CHCl3	117.914383	119.37
+bromobenzene	Brc1ccccc1	C6H5Br	155.95746	157.01
+iodobenzene	Ic1ccccc1	C6H5I	203.94360	204.01
+tetramethylsilane	C[Si](C)(C)C	C4H12Si	88.070826917	88.22
+ammonium	[NH4+]	H4N+	18.034374132	18.039
+tetramethylammonium	C[N+](C)(C)C	C4H12N+	74.096974387	74.14
+tropylium	c1ccc[cH+]cc1	C7H7+	91.0547752234	91.13
+cyclopentadienyl anion	c1cc[cH-]c1	C5H5-	65.0391251595	65.09
+pyrylium	c1cc[o+]cc1	C5H5O+	81.034039779	81.09
+sodium acetate	CC(=O)[O-].[Na+]	C2H3NaO2	82.00307362	82.03
+heavy water	[2H]O[2H]	H2O	20.023118175	20.028
+chloroform-d	[2H]C(Cl)(Cl)Cl	CHCl3	118.920660	120.38
+benzene-13C6	[13cH]1[13cH][13cH][13cH][13cH][13cH]1	C6H6	84.06707920	84.068
+urea-15N2	[15NH2]C(=O)[15NH2]	CH4N2O	62.02643254	62.042
+fluorodeoxyglucose-18F	OCC1OC(O)C([18F])C(O)C1O	C6H11FO5	181.061586	181.15

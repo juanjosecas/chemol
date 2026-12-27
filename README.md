@@ -117,6 +117,11 @@ See [AGENTS.md](AGENTS.md) for detailed architecture notes and development conve
         ├── app.rs         # Main application state, UI layout, input & tests
         ├── model.rs       # Document, Page, Atom, Bond, Style & Preferences types
         ├── chemistry.rs   # Valence, properties, 2D clean, 3D opt, tautomers, stereo
+        ├── aromaticity.rs # Kekulé assignment for aromatic systems
+        ├── isotopes.rs    # Isotopic masses (NIST)
+        ├── data_loss.rs   # What each file format cannot store
+        ├── storage.rs     # Atomic file writes
+        ├── ui/            # Dialogs extracted from app.rs
         ├── elements.rs    # Periodic table, IUPAC atomic weights & CPK colors
         ├── templates.rs   # Built-in chemical templates and attachment/fusion logic
         ├── formats.rs     # JSON, SMILES, MOL V2000, SDF, XYZ, SVG & PNG I/O

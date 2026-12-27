@@ -174,6 +174,9 @@ pub struct Atom {
     pub charge: i8,
     pub isotope: Option<u16>,
     pub explicit_valence: Option<u8>,
+    /// Implicit hydrogen count declared by an imported file. Cleared when the atom is edited.
+    #[serde(default)]
+    pub explicit_h: Option<u8>,
     pub radical: RadicalKind,
     pub h_pos: HydrogenPos,
     pub atom_number: Option<u32>,
@@ -194,12 +197,43 @@ impl Atom {
             charge: 0,
             isotope: None,
             explicit_valence: None,
+            explicit_h: None,
             radical: RadicalKind::None,
             h_pos: HydrogenPos::Auto,
             atom_number: None,
             map_number: None,
             stereo_descriptor: None,
             color_override: None,
+        }
+    }
+
+    // These setters drop a declared hydrogen count that no longer applies after the edit.
+
+    pub fn set_element(&mut self, element: &str) {
+        if self.element != element {
+            self.element = element.into();
+            self.explicit_h = None;
+        }
+    }
+
+    pub fn set_charge(&mut self, charge: i8) {
+        if self.charge != charge {
+            self.charge = charge;
+            self.explicit_h = None;
+        }
+    }
+
+    pub fn set_radical(&mut self, radical: RadicalKind) {
+        if self.radical != radical {
+            self.radical = radical;
+            self.explicit_h = None;
+        }
+    }
+
+    pub fn set_explicit_valence(&mut self, valence: Option<u8>) {
+        if self.explicit_valence != valence {
+            self.explicit_valence = valence;
+            self.explicit_h = None;
         }
     }
 }
@@ -917,6 +951,7 @@ impl Page {
         if a == b {
             return None;
         }
+        self.reset_hydrogens(&[a, b]);
         if let Some(existing) = self
             .bonds
             .iter_mut()
@@ -946,14 +981,33 @@ impl Page {
         self.bonds.iter_mut().find(|b| b.id == id)
     }
 
+    /// Return atoms to automatic hydrogen counting after their bonds change.
+    pub fn reset_hydrogens(&mut self, ids: &[u64]) {
+        for a in self.atoms.iter_mut().filter(|a| ids.contains(&a.id)) {
+            a.explicit_h = None;
+        }
+    }
+
     pub fn remove_atoms(&mut self, ids: &[u64]) {
+        let cut: Vec<u64> = self
+            .bonds
+            .iter()
+            .filter(|b| ids.contains(&b.a) || ids.contains(&b.b))
+            .map(|b| b.id)
+            .collect();
+        self.remove_bonds(&cut);
         self.atoms.retain(|a| !ids.contains(&a.id));
-        self.bonds
-            .retain(|b| !ids.contains(&b.a) && !ids.contains(&b.b));
     }
 
     pub fn remove_bonds(&mut self, ids: &[u64]) {
+        let ends: Vec<u64> = self
+            .bonds
+            .iter()
+            .filter(|b| ids.contains(&b.id))
+            .flat_map(|b| [b.a, b.b])
+            .collect();
         self.bonds.retain(|b| !ids.contains(&b.id));
+        self.reset_hydrogens(&ends);
     }
 
     pub fn neighbors(&self, atom_id: u64) -> Vec<(u64, &Bond)> {

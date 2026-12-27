@@ -6,12 +6,14 @@ use egui::{
     TopBottomPanel, Vec2, ViewportCommand,
 };
 
+use crate::aromaticity::set_aromaticity;
 use crate::chemistry::{
     add_explicit_hydrogens, align_bond_axis, auto_renumber, best_sprout_angle, build_caffeine_demo,
     calculate_properties, clean_structure, clear_numbering, connected_fragments, flip_atoms,
     flip_on_bond, generate_stereo_descriptors, optimize_3d, remove_explicit_hydrogens, rotate_2d,
-    rotate_3d, scale_2d, set_aromaticity, toggle_tautomer,
+    rotate_3d, scale_2d, toggle_tautomer,
 };
+use crate::data_loss::{has_stereochemistry, lost_content, smiles_has_stereo, InterchangeFormat};
 use crate::elements::{lookup_element, ELEMENTS, QUICK_ELEMENTS};
 use crate::formats::{
     export_mol_v2000, export_png, export_sdf, export_smiles, export_smiles_file, export_svg,
@@ -28,6 +30,7 @@ use crate::render::{
     build_style_preview_molecule, paint_tool_icon, render_canvas, render_style_preview,
     RenderOverlay, ToolIcon, ViewTransform,
 };
+use crate::storage::write_atomic;
 use crate::templates::{
     attach_template_to_atom, build_template_library, fuse_template_on_bond, place_template_free,
     ChemTemplate, TemplateCategory, QUICK_TEMPLATE_IDS,
@@ -35,6 +38,7 @@ use crate::templates::{
 use crate::theme::{
     hex_color, DarkPalette, LightPalette, PaletteGroup, ThemePalette, UiThemeConfig, UiThemeMode,
 };
+use crate::ui::save_prompts::{loss_dialog, notice_dialog, LossChoice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StructureTool {
@@ -209,6 +213,9 @@ pub struct MolSketchApp {
     recent_files: Vec<String>,
     pending_confirm: Option<PendingAction>,
     after_save_action: Option<PendingAction>,
+    /// Save waiting for the user to accept that the format drops some content.
+    lossy_save: Option<LossySave>,
+    import_notice: Option<String>,
     allow_close: bool,
     last_window_title: String,
 
@@ -316,6 +323,17 @@ impl SaveLoadFormat {
         }
     }
 
+    /// The interchange format this writes, or `None` for the native project and image exports.
+    fn interchange(self) -> Option<InterchangeFormat> {
+        match self {
+            SaveLoadFormat::MolV2000 => Some(InterchangeFormat::Mol),
+            SaveLoadFormat::Sdf => Some(InterchangeFormat::Sdf),
+            SaveLoadFormat::Smiles => Some(InterchangeFormat::Smiles),
+            SaveLoadFormat::Xyz => Some(InterchangeFormat::Xyz),
+            _ => None,
+        }
+    }
+
     fn matches_filename(self, name: &str) -> bool {
         let low = name.to_ascii_lowercase();
         match self {
@@ -354,6 +372,16 @@ impl OpenTargetMode {
         }
     }
 }
+
+#[derive(Clone, Debug)]
+struct LossySave {
+    path: String,
+    format: SaveLoadFormat,
+    lost: Vec<&'static str>,
+}
+
+const SMILES_STEREO_NOTICE: &str = "Stereochemistry in SMILES (@, / and \\) is not supported yet. \
+    The structure was imported without it: check the stereocentres and double bonds before using it.";
 
 #[derive(Clone, Debug)]
 enum PendingAction {
@@ -476,6 +504,8 @@ impl MolSketchApp {
             recent_files: prefs.recent_files,
             pending_confirm: None,
             after_save_action: None,
+            lossy_save: None,
+            import_notice: None,
             allow_close: false,
             last_window_title: String::new(),
             status_msg: "Ready — Click canvas to draw bonds, pick a template on the right, or open a file (Ctrl+O).".into(),
@@ -538,7 +568,7 @@ impl MolSketchApp {
         }
         match serde_json::to_string_pretty(&prefs)
             .map_err(|e| e.to_string())
-            .and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string()))
+            .and_then(|s| write_atomic(&path, s.as_bytes()).map_err(|e| e.to_string()))
         {
             Ok(()) => {
                 self.status_msg = "Saved display options and preferences.".into();
@@ -567,7 +597,7 @@ impl MolSketchApp {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(s) = serde_json::to_string_pretty(&prefs) {
-            let _ = std::fs::write(&path, s);
+            let _ = write_atomic(&path, s.as_bytes());
         }
     }
 
@@ -645,7 +675,12 @@ impl MolSketchApp {
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
-                .map(|s| s.to_string())
+                .map(|name| match name.rsplit_once('.') {
+                    Some((stem, ext)) if !ext.eq_ignore_ascii_case("json") => {
+                        format!("{}.{}", stem, format.extension())
+                    }
+                    _ => name.to_string(),
+                })
                 .unwrap_or_else(|| format.default_filename().to_string())
         } else {
             format.default_filename().to_string()
@@ -680,6 +715,9 @@ impl MolSketchApp {
             let fmt = SaveLoadFormat::from_path(&path_str);
             if matches!(fmt, SaveLoadFormat::Svg | SaveLoadFormat::Png) {
                 self.open_save_as_dialog(SaveLoadFormat::MolSketchJson);
+                return false;
+            }
+            if self.ask_before_lossy_save(&path_str, fmt) {
                 return false;
             }
             match self.perform_save(&path_str, fmt) {
@@ -725,66 +763,107 @@ impl MolSketchApp {
         }
     }
 
-    fn perform_save(&mut self, raw_path: &str, format: SaveLoadFormat) -> Result<(), String> {
-        let resolved_fmt = if format == SaveLoadFormat::Auto {
+    fn resolve_save_format(raw_path: &str, format: SaveLoadFormat) -> SaveLoadFormat {
+        if format == SaveLoadFormat::Auto {
             SaveLoadFormat::from_path(raw_path)
         } else {
             format
-        };
+        }
+    }
+
+    fn content_lost_by(&self, format: SaveLoadFormat) -> Vec<&'static str> {
+        format
+            .interchange()
+            .map(|f| lost_content(&self.doc, f))
+            .unwrap_or_default()
+    }
+
+    /// Open the content-loss dialog when saving in `format` would drop something.
+    fn ask_before_lossy_save(&mut self, path: &str, format: SaveLoadFormat) -> bool {
+        let format = Self::resolve_save_format(path, format);
+        let lost = self.content_lost_by(format);
+        if lost.is_empty() {
+            return false;
+        }
+        self.lossy_save = Some(LossySave { path: path.to_string(), format, lost });
+        true
+    }
+
+    /// Write the document. It only counts as saved when the format keeps all of its content.
+    fn perform_save(&mut self, raw_path: &str, format: SaveLoadFormat) -> Result<(), String> {
+        let resolved_fmt = Self::resolve_save_format(raw_path, format);
         let path_str = Self::ensure_extension(raw_path, resolved_fmt);
         let path = PathBuf::from(&path_str);
+        let data = match resolved_fmt {
+            SaveLoadFormat::Auto | SaveLoadFormat::MolSketchJson => {
+                serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?.into_bytes()
+            }
+            SaveLoadFormat::MolV2000 => export_mol_v2000(self.doc.page())?.into_bytes(),
+            SaveLoadFormat::Sdf => export_sdf(&self.doc)?.into_bytes(),
+            SaveLoadFormat::Smiles => export_smiles_file(&self.doc).into_bytes(),
+            SaveLoadFormat::Xyz => export_xyz(self.doc.page(), &self.doc.style).into_bytes(),
+            SaveLoadFormat::Svg => export_svg(self.doc.page(), &self.doc.style).into_bytes(),
+            SaveLoadFormat::Png => {
+                export_png(self.doc.page(), &self.doc.style, self.png_export_scale)?
+            }
+        };
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
         }
-        match resolved_fmt {
-            SaveLoadFormat::Auto | SaveLoadFormat::MolSketchJson => {
-                let json = serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?;
-                std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        write_atomic(&path, &data).map_err(|e| e.to_string())?;
+
+        if !matches!(resolved_fmt, SaveLoadFormat::Svg | SaveLoadFormat::Png) {
+            if self.content_lost_by(resolved_fmt).is_empty() {
                 self.current_file_path = Some(path);
                 self.dirty = false;
-                self.record_recent_file(&path_str);
             }
-            SaveLoadFormat::MolV2000 => {
-                let mol = export_mol_v2000(self.doc.page());
-                std::fs::write(&path, mol).map_err(|e| e.to_string())?;
-                self.current_file_path = Some(path);
-                self.dirty = false;
-                self.record_recent_file(&path_str);
-            }
-            SaveLoadFormat::Sdf => {
-                let sdf = export_sdf(&self.doc);
-                std::fs::write(&path, sdf).map_err(|e| e.to_string())?;
-                self.current_file_path = Some(path);
-                self.dirty = false;
-                self.record_recent_file(&path_str);
-            }
-            SaveLoadFormat::Smiles => {
-                let smi = export_smiles_file(&self.doc);
-                std::fs::write(&path, smi).map_err(|e| e.to_string())?;
-                self.current_file_path = Some(path);
-                self.dirty = false;
-                self.record_recent_file(&path_str);
-            }
-            SaveLoadFormat::Xyz => {
-                let xyz = export_xyz(self.doc.page(), &self.doc.style);
-                std::fs::write(&path, xyz).map_err(|e| e.to_string())?;
-                self.current_file_path = Some(path);
-                self.dirty = false;
-                self.record_recent_file(&path_str);
-            }
-            SaveLoadFormat::Svg => {
-                let svg = export_svg(self.doc.page(), &self.doc.style);
-                std::fs::write(&path, svg).map_err(|e| e.to_string())?;
-            }
-            SaveLoadFormat::Png => {
-                let png = export_png(self.doc.page(), &self.doc.style, self.png_export_scale)?;
-                std::fs::write(&path, png).map_err(|e| e.to_string())?;
-            }
+            self.record_recent_file(&path_str);
         }
         self.save_path_input = path_str;
         Ok(())
+    }
+
+    fn finish_lossy_save(&mut self, choice: LossChoice) {
+        let Some(request) = self.lossy_save.take() else {
+            return;
+        };
+        match choice {
+            LossChoice::SaveProject => self.open_save_as_dialog(SaveLoadFormat::MolSketchJson),
+            LossChoice::ExportAnyway => {
+                match self.perform_save(&request.path, request.format) {
+                    Ok(()) => self.status_msg = format!("Exported copy: {}", self.save_path_input),
+                    Err(e) => self.status_msg = format!("Save error: {}", e),
+                }
+                // The document is still unsaved, so ask again before closing or replacing it
+                self.pending_confirm = self.after_save_action.take();
+            }
+            LossChoice::Cancel => self.after_save_action = None,
+        }
+    }
+
+    /// Fill the MOL text dialog from the current page.
+    fn refresh_mol_buffer(&mut self) {
+        match export_mol_v2000(self.doc.page()) {
+            Ok(mol) => {
+                self.mol_buffer = mol;
+                self.mol_error = None;
+            }
+            Err(e) => {
+                self.mol_buffer.clear();
+                self.mol_error = Some(e);
+            }
+        }
+    }
+
+    /// Reminder to append to status messages after copying a SMILES string.
+    fn smiles_stereo_note(&self) -> &'static str {
+        if has_stereochemistry(self.doc.page()) {
+            " — stereochemistry is not included"
+        } else {
+            ""
+        }
     }
 
     fn perform_open(
@@ -933,6 +1012,11 @@ impl MolSketchApp {
             }
         }
 
+        if resolved_fmt == SaveLoadFormat::Smiles
+            && content.lines().any(|l| !l.trim_start().starts_with('#') && smiles_has_stereo(l))
+        {
+            self.import_notice = Some(SMILES_STEREO_NOTICE.into());
+        }
         self.selected_atoms.clear();
         self.selected_bonds.clear();
         self.selected_draw.clear();
@@ -1192,6 +1276,7 @@ impl MolSketchApp {
             self.selected_atoms.clear();
             self.selected_bonds.clear();
             self.selected_draw.clear();
+            self.dirty = true;
             self.status_msg = "Undo".into();
         }
     }
@@ -1203,6 +1288,7 @@ impl MolSketchApp {
             self.selected_atoms.clear();
             self.selected_bonds.clear();
             self.selected_draw.clear();
+            self.dirty = true;
             self.status_msg = "Redo".into();
         }
     }
@@ -1251,7 +1337,7 @@ impl MolSketchApp {
 
             if ctrl && i.key_pressed(Key::Z) {
                 self.undo();
-            } else if ctrl && i.key_pressed(Key::Y) {
+            } else if ctrl && !shift && i.key_pressed(Key::Y) {
                 self.redo();
             } else if ctrl && shift && i.key_pressed(Key::S) {
                 self.open_save_as_dialog(SaveLoadFormat::MolSketchJson);
@@ -1538,8 +1624,7 @@ impl MolSketchApp {
                                 .on_hover_text("Import or inspect raw MDL Molfile V2000 text")
                                 .clicked()
                             {
-                                self.mol_buffer = export_mol_v2000(self.doc.page());
-                                self.mol_error = None;
+                                self.refresh_mol_buffer();
                                 self.mol_dialog_open = true;
                                 ui.close_menu();
                             }
@@ -1873,11 +1958,15 @@ impl MolSketchApp {
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Generate Stereo Descriptors (R/S)").clicked() {
+                        if ui.button("Generate Stereo Descriptors (R/S, Experimental)")
+                            .on_hover_text("Compares only the atomic number of direct neighbours. Centres that need the full CIP rules are left without a descriptor.").clicked() {
                             self.push_undo();
-                            let n = generate_stereo_descriptors(self.doc.page_mut());
+                            let found = generate_stereo_descriptors(self.doc.page_mut());
                             self.doc.style.show_stereo_descriptors = true;
-                            self.status_msg = format!("Generated {} stereo descriptor(s)", n);
+                            self.status_msg = format!(
+                                "R/S (experimental): {} assigned, {} left undetermined",
+                                found.assigned, found.undetermined
+                            );
                             ui.close_menu();
                         }
                         if ui.button("Auto Renumbering").clicked() {
@@ -1961,7 +2050,7 @@ impl MolSketchApp {
                         if ui.button("Copy SMILES").clicked() {
                             let smi = export_smiles(self.doc.page(), &self.selected_atoms);
                             ctx.copy_text(smi.clone());
-                            self.status_msg = format!("Copied SMILES: {}", smi);
+                            self.status_msg = format!("Copied SMILES: {}{}", smi, self.smiles_stereo_note());
                             ui.close_menu();
                         }
                     });
@@ -2235,8 +2324,7 @@ impl MolSketchApp {
                         self.smiles_dialog_open = true;
                     }
                     if icon_label_button(ui, ToolIcon::MolFile, "MOL", self.mol_dialog_open, "Import or Export MDL Molfile (V2000)", &theme) {
-                        self.mol_buffer = export_mol_v2000(self.doc.page());
-                        self.mol_error = None;
+                        self.refresh_mol_buffer();
                         self.mol_dialog_open = true;
                     }
                     if icon_label_button(
@@ -2811,7 +2899,7 @@ impl MolSketchApp {
                                     .clicked()
                                 {
                                     ctx.copy_text(smi.clone());
-                                    self.status_msg = "Copied SMILES to clipboard".into();
+                                    self.status_msg = format!("Copied SMILES to clipboard{}", self.smiles_stereo_note());
                                 }
                             });
                         });
@@ -3253,7 +3341,7 @@ impl MolSketchApp {
                         if cur_el != self.active_element && self.struct_tool == StructureTool::DrawNormal {
                             // Change existing atom element when clicking with a different element!
                             if let Some(a) = self.doc.page_mut().find_atom_mut(aid) {
-                                a.element = self.active_element.clone();
+                                a.set_element(&self.active_element);
                                 a.custom_label = None;
                             }
                             self.status_msg = format!("Changed atom to {}", self.active_element);
@@ -3314,6 +3402,8 @@ impl MolSketchApp {
                                 }
                                 _ => {}
                             }
+                            let ends = [bd.a, bd.b];
+                            self.doc.page_mut().reset_hydrogens(&ends);
                         }
                         self.status_msg = "Updated bond order/stereochemistry".into();
                     } else {
@@ -3677,7 +3767,7 @@ impl MolSketchApp {
                     if let Some(aid) = hovered_atom {
                         self.push_undo();
                         if let Some(a) = self.doc.page_mut().find_atom_mut(aid) {
-                            a.charge = (a.charge + 1).clamp(CHARGE_MIN, CHARGE_MAX);
+                            a.set_charge((a.charge + 1).clamp(CHARGE_MIN, CHARGE_MAX));
                             self.status_msg = format!("Atom charge: {:+}", a.charge);
                         }
                     }
@@ -3689,7 +3779,7 @@ impl MolSketchApp {
                     if let Some(aid) = hovered_atom {
                         self.push_undo();
                         if let Some(a) = self.doc.page_mut().find_atom_mut(aid) {
-                            a.charge = (a.charge - 1).clamp(CHARGE_MIN, CHARGE_MAX);
+                            a.set_charge((a.charge - 1).clamp(CHARGE_MIN, CHARGE_MAX));
                             self.status_msg = format!("Atom charge: {:+}", a.charge);
                         }
                     }
@@ -3701,14 +3791,14 @@ impl MolSketchApp {
                     if let Some(aid) = hovered_atom {
                         self.push_undo();
                         if let Some(a) = self.doc.page_mut().find_atom_mut(aid) {
-                            a.radical = match a.radical {
+                            a.set_radical(match a.radical {
                                 RadicalKind::None => RadicalKind::Monoradical,
                                 RadicalKind::Monoradical => RadicalKind::SingletBiradical,
                                 RadicalKind::SingletBiradical => RadicalKind::TripletBiradical,
                                 RadicalKind::TripletBiradical => RadicalKind::RadicalCation,
                                 RadicalKind::RadicalCation => RadicalKind::RadicalAnion,
                                 RadicalKind::RadicalAnion => RadicalKind::None,
-                            };
+                            });
                             self.status_msg = format!("Radical: {}", a.radical.label());
                         }
                     }
@@ -4562,15 +4652,15 @@ impl MolSketchApp {
 
                     if let Some(a) = self.doc.page_mut().find_atom_mut(aid) {
                         if let Some(el) = lookup_element(&lbl) {
-                            a.element = el.symbol.into();
+                            a.set_element(el.symbol);
                             a.custom_label = None;
                         } else if !lbl.is_empty() {
                             a.custom_label = Some(lbl);
                         }
-                        a.charge = cur_charge.clamp(CHARGE_MIN, CHARGE_MAX);
+                        a.set_charge(cur_charge.clamp(CHARGE_MIN, CHARGE_MAX));
                         a.isotope = iso;
-                        a.explicit_valence = val;
-                        a.radical = cur_radical;
+                        a.set_explicit_valence(val);
+                        a.set_radical(cur_radical);
                         a.h_pos = cur_hpos;
                         a.atom_number = num;
                     }
@@ -4580,8 +4670,8 @@ impl MolSketchApp {
                     self.editing_atom_id = None;
                 } else if let Some(a) = self.doc.page_mut().find_atom_mut(aid) {
                     // Keep combo/drag changes live while dialog is open
-                    a.charge = cur_charge;
-                    a.radical = cur_radical;
+                    a.set_charge(cur_charge);
+                    a.set_radical(cur_radical);
                     a.h_pos = cur_hpos;
                 }
             } else {
@@ -4632,6 +4722,9 @@ impl MolSketchApp {
                                     self.selected_atoms = ids.into_iter().collect();
                                     self.smiles_error = None;
                                     self.status_msg = "Imported structure from SMILES".into();
+                                    if smiles_has_stereo(&self.smiles_input) {
+                                        self.import_notice = Some(SMILES_STEREO_NOTICE.into());
+                                    }
                                     close_now = true;
                                 }
                                 Err(e) => {
@@ -4650,6 +4743,9 @@ impl MolSketchApp {
                                     self.selected_atoms = ids.into_iter().collect();
                                     self.smiles_error = None;
                                     self.status_msg = "Replaced page from SMILES".into();
+                                    if smiles_has_stereo(&self.smiles_input) {
+                                        self.import_notice = Some(SMILES_STEREO_NOTICE.into());
+                                    }
                                     close_now = true;
                                 }
                                 Err(e) => {
@@ -4660,7 +4756,8 @@ impl MolSketchApp {
                         }
                         if ui.button("Generate from Current").clicked() {
                             self.smiles_input = export_smiles(self.doc.page(), &self.selected_atoms);
-                            self.smiles_error = None;
+                            self.smiles_error = has_stereochemistry(self.doc.page())
+                                .then(|| "The SMILES does not include the stereochemistry drawn on the page.".into());
                         }
                     });
                 });
@@ -4681,8 +4778,7 @@ impl MolSketchApp {
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("Generate MOL from Page").clicked() {
-                            self.mol_buffer = export_mol_v2000(self.doc.page());
-                            self.mol_error = None;
+                            self.refresh_mol_buffer();
                         }
                         if ui.button("Import MOL to Page").clicked() {
                             self.push_undo();
@@ -5903,6 +5999,10 @@ impl MolSketchApp {
             if trigger_confirm {
                 let p = self.save_path_input.clone();
                 let fmt = self.file_dialog_format;
+                if is_save && self.ask_before_lossy_save(&p, fmt) {
+                    self.file_dialog_mode = None;
+                    return;
+                }
                 let res = if is_save {
                     self.perform_save(&p, fmt)
                 } else {
@@ -5936,6 +6036,20 @@ impl MolSketchApp {
                 if !trigger_confirm {
                     self.after_save_action = None;
                 }
+            }
+        }
+
+        if let Some(request) = &self.lossy_save {
+            let name = std::path::Path::new(&request.path)
+                .file_name()
+                .map_or_else(|| request.path.clone(), |n| n.to_string_lossy().into_owned());
+            if let Some(choice) = loss_dialog(ctx, &theme, &name, &request.lost) {
+                self.finish_lossy_save(choice);
+            }
+        }
+        if let Some(message) = &self.import_notice {
+            if notice_dialog(ctx, message) {
+                self.import_notice = None;
             }
         }
 
@@ -6680,6 +6794,8 @@ mod tests {
             recent_files: Vec::new(),
             pending_confirm: None,
             after_save_action: None,
+            lossy_save: None,
+            import_notice: None,
             allow_close: false,
             last_window_title: String::new(),
             status_msg: String::new(),
@@ -6709,7 +6825,7 @@ mod tests {
         let style = doc.style.clone();
 
         // SDF round-trip
-        let sdf = export_sdf(&doc);
+        let sdf = export_sdf(&doc).expect("SDF export");
         assert!(sdf.contains("$$$$"));
         let sdf_pages = import_sdf(&sdf, 410.0, 275.0, style.bond_length_px()).expect("SDF import");
         assert_eq!(sdf_pages.len(), 1);
@@ -6822,5 +6938,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn press(ctx: &Context, app: &mut MolSketchApp, key: Key, modifiers: egui::Modifiers) {
+        let raw_input = egui::RawInput {
+            modifiers,
+            events: vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw_input, |ctx| app.handle_shortcuts(ctx));
+    }
+
+    fn app_with_ethane() -> MolSketchApp {
+        let mut app = make_test_app(&Context::default());
+        app.push_undo();
+        let page = app.doc.page_mut();
+        let a = page.add_atom("C", 0.0, 0.0);
+        let b = page.add_atom("C", 46.0, 0.0);
+        page.add_bond(a, b, BondOrder::Single);
+        app
+    }
+
+    /// Empty scratch directory, unique per test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("chemol-test-{}-{}", std::process::id(), name));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn redo_and_add_hydrogens_have_separate_shortcuts() {
+        let ctx = Context::default();
+        let mut app = app_with_ethane();
+        let ctrl_shift = egui::Modifiers { shift: true, ..egui::Modifiers::CTRL };
+        press(&ctx, &mut app, Key::Y, ctrl_shift);
+        assert_eq!(app.doc.page().atoms.len(), 8, "Ctrl+Shift+Y adds six hydrogens");
+        press(&ctx, &mut app, Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(app.doc.page().atoms.len(), 2);
+        press(&ctx, &mut app, Key::Y, egui::Modifiers::CTRL);
+        assert_eq!(app.doc.page().atoms.len(), 8, "Ctrl+Y still redoes");
+    }
+
+    #[test]
+    fn undo_and_redo_after_saving_mark_the_document_unsaved() {
+        let dir = scratch("undo");
+        let mut app = app_with_ethane();
+        let path = dir.join("a.chemol.json").to_string_lossy().into_owned();
+        app.perform_save(&path, SaveLoadFormat::Auto).unwrap();
+        assert!(!app.dirty);
+        app.undo();
+        assert!(app.dirty);
+        app.perform_save(&path, SaveLoadFormat::Auto).unwrap();
+        app.redo();
+        assert!(app.dirty);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_one_page_of_several_asks_first_and_stays_unsaved() {
+        let ctx = Context::default();
+        let dir = scratch("lossy");
+        let path = dir.join("a.mol");
+        let mut app = app_with_ethane();
+
+        // A single plain structure fits in a MOL file
+        assert!(!app.ask_before_lossy_save(&path.to_string_lossy(), SaveLoadFormat::Auto));
+        app.perform_save(&path.to_string_lossy(), SaveLoadFormat::Auto).unwrap();
+        assert!(!app.dirty);
+        let before = std::fs::read(&path).unwrap();
+
+        // Exiting with a second page must not write or close without an answer
+        app.push_undo();
+        app.doc.pages.push(Page::new("Page 2"));
+        app.after_save_action = Some(PendingAction::ExitApp);
+        assert!(!app.quick_save(&ctx));
+        assert!(app.lossy_save.is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        app.finish_lossy_save(LossChoice::ExportAnyway);
+        assert!(app.dirty, "a partial export is not a save");
+        assert!(!app.allow_close);
+        assert!(matches!(app.pending_confirm, Some(PendingAction::ExitApp)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn projects_saved_before_declared_hydrogens_still_open() {
+        let app = app_with_ethane();
+        let mut json = serde_json::to_value(&app.doc).unwrap();
+        for atom in json["pages"][0]["atoms"].as_array_mut().unwrap() {
+            atom.as_object_mut().unwrap().remove("explicit_h").expect("field is written");
+        }
+        let doc: Document = serde_json::from_value(json).unwrap();
+        assert_eq!(doc.page().atoms.len(), 2);
     }
 }
