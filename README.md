@@ -46,6 +46,8 @@ cd app
 cargo run --release
 ```
 
+On Linux and macOS you can also use the launcher from the repository root, which builds when needed: `./run.sh`.
+
 ### Build a Standalone Binary
 
 ```bash
@@ -104,6 +106,8 @@ See [AGENTS.md](AGENTS.md) for detailed architecture notes and development conve
 ├── AGENTS.md              # Architecture guide and coding conventions
 ├── LICENSE                # Apache License 2.0
 ├── README.md              # Project overview and usage guide
+├── ROADMAP.md             # Known issues and planned work (Spanish)
+├── run.sh                 # Build-and-launch script
 └── app/                   # Rust crate (`chemol`)
     ├── Cargo.toml         # Crate manifest and dependencies
     ├── Cargo.lock         # Locked dependency versions
