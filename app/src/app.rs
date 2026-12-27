@@ -19,16 +19,17 @@ use egui::{
 use crate::aromaticity::set_aromaticity;
 use crate::chemistry::{
     add_explicit_hydrogens, align_bond_axis, auto_renumber, best_sprout_angle, build_caffeine_demo,
-    calculate_properties, clean_structure, clear_numbering, connected_fragments, flip_atoms,
-    flip_on_bond, generate_stereo_descriptors, optimize_3d, remove_explicit_hydrogens, rotate_2d,
-    rotate_3d, scale_2d, toggle_tautomer,
+    calculate_properties, clear_numbering, connected_fragments, flip_atoms,
+    flip_on_bond, optimize_3d, remove_explicit_hydrogens, rotate_2d,
+    rotate_3d, scale_2d, toggle_tautomer, MolecularProperties,
 };
-use crate::data_loss::{has_stereochemistry, lost_content, smiles_has_stereo, InterchangeFormat};
+use crate::data_loss::{lost_content, InterchangeFormat};
 use crate::elements::{lookup_element, ELEMENTS, QUICK_ELEMENTS};
 use crate::export::{export_pdf, export_png, export_svg, render_image, PngOptions};
 use crate::formats::{
-    export_mol_v2000, export_sdf, export_smiles, export_smiles_file, export_xyz, import_mol_v2000, import_sdf, import_smiles, import_smiles_file, import_xyz,
+    export_mol_v2000, export_sdf, export_smiles, export_smiles_file, export_xyz, import_mol_v2000, import_sdf, import_smiles, import_smiles_file, import_xyz, SmilesImport,
 };
+use crate::isotopes::Peak;
 use crate::model::{
     AppMode, ArrowKind, AtomFontType, BondOrder, BondStereo, CarbonLabelMode, ColorScheme,
     DisplayPreferences, Document, DocumentUnit, DrawKind, DrawObject, HydrogenPos, ImplicitHMode,
@@ -52,6 +53,8 @@ use crate::theme::{
 };
 use crate::ui::recovery_prompt::{recovery_dialog, RecoveryChoice};
 use crate::ui::save_prompts::{loss_dialog, notice_dialog, LossChoice};
+use crate::ui::validation::validation_window;
+use crate::validate::{check, Issue};
 
 use widgets::*;
 
@@ -179,6 +182,11 @@ pub struct MolSketchApp {
     hovered_bond: Option<u64>,
     pointer_world: Option<Pos2>,
     canvas_center: Pos2,
+    /// Results for the current structure and selection, kept until either changes.
+    derived: Option<Derived>,
+    /// State of each page when its stereodescriptors were last worked out.
+    labelled_pages: Vec<u64>,
+    validation_open: bool,
     recovery: Option<Recovery>,
     /// Unsaved work left by an earlier unexpected exit.
     leftover_copies: Vec<PathBuf>,
@@ -415,8 +423,25 @@ struct LossySave {
     lost: Vec<&'static str>,
 }
 
-const SMILES_STEREO_NOTICE: &str = "Stereochemistry in SMILES (@, / and \\) is not supported yet. \
-    The structure was imported without it: check the stereocentres and double bonds before using it.";
+/// Warning for stereochemistry that was written in a SMILES but is not in the drawing.
+fn lost_stereo_notice(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{count} stereo element(s) of the SMILES could not be drawn. \
+             Check the stereocentres and double bonds before using the structure."
+        )
+    })
+}
+
+/// Values that are too slow to work out on every frame.
+#[derive(Clone)]
+struct Derived {
+    key: u64,
+    selection: HashSet<u64>,
+    properties: MolecularProperties,
+    smiles: String,
+    issues: Option<Vec<Issue>>,
+}
 
 #[derive(Clone, Debug)]
 enum PendingAction {
@@ -501,6 +526,9 @@ impl MolSketchApp {
             hovered_bond: None,
             pointer_world: None,
             canvas_center: Pos2::new(410.0, 280.0),
+            derived: None,
+            labelled_pages: Vec::new(),
+            validation_open: false,
             recovery,
             leftover_copies,
             continuous_anchor: None,
@@ -795,6 +823,7 @@ impl eframe::App for MolSketchApp {
         self.sync_theme_visuals(ctx);
         self.sync_window_title(ctx);
         self.handle_shortcuts(ctx);
+        self.refresh_descriptors();
 
         self.draw_menu_bar(ctx);
         self.draw_top_toolbars(ctx);

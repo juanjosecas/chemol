@@ -6,7 +6,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::chemistry::{charged_valences, find_small_rings, implicit_hydrogens, is_ring_aromatic};
+use crate::chemistry::{charged_valences, implicit_hydrogens, is_ring_aromatic};
+use crate::graph::find_rings;
 use crate::model::{Atom, BondOrder, Page};
 
 const NONE: usize = usize::MAX;
@@ -223,7 +224,7 @@ pub fn set_aromaticity(page: &mut Page, show_aromatic: bool) -> usize {
         return changed;
     }
 
-    let rings = find_small_rings(page);
+    let rings = find_rings(page);
     let hydrogens: HashMap<u64, u8> =
         page.atoms.iter().map(|a| (a.id, implicit_hydrogens(page, a))).collect();
     let mut changed = 0;

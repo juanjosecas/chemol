@@ -217,15 +217,6 @@ impl MolSketchApp {
         }
     }
 
-    /// Reminder to append to status messages after copying a SMILES string.
-    pub(super) fn smiles_stereo_note(&self) -> &'static str {
-        if has_stereochemistry(self.doc.page()) {
-            " — stereochemistry is not included"
-        } else {
-            ""
-        }
-    }
-
     pub(super) fn perform_open(
         &mut self,
         raw_path: &str,
@@ -313,7 +304,7 @@ impl MolSketchApp {
                 }
             }
             SaveLoadFormat::Smiles => {
-                let pages = import_smiles_file(&content, 410.0, 275.0, bl)?;
+                let (pages, mut lost_stereo) = import_smiles_file(&content, 410.0, 275.0, bl)?;
                 match target {
                     OpenTargetMode::ReplaceDocument => {
                         let mut doc = Document::new();
@@ -339,9 +330,10 @@ impl MolSketchApp {
                             .map(str::trim)
                             .find(|l| !l.is_empty() && !l.starts_with('#'))
                             .ok_or_else(|| "No SMILES found in file.".to_string())?;
-                        import_smiles(self.doc.page_mut(), first_line, 410.0, 275.0, bl)?;
+                        lost_stereo = import_smiles(self.doc.page_mut(), first_line, 410.0, 275.0, bl)?.lost_stereo;
                     }
                 }
+                self.import_notice = lost_stereo_notice(lost_stereo);
             }
             SaveLoadFormat::Xyz => match target {
                 OpenTargetMode::ReplaceDocument => {
@@ -372,11 +364,6 @@ impl MolSketchApp {
             }
         }
 
-        if resolved_fmt == SaveLoadFormat::Smiles
-            && content.lines().any(|l| !l.trim_start().starts_with('#') && smiles_has_stereo(l))
-        {
-            self.import_notice = Some(SMILES_STEREO_NOTICE.into());
-        }
         self.selected_atoms.clear();
         self.selected_bonds.clear();
         self.selected_objects.clear();

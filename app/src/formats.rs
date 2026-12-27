@@ -1,201 +1,234 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use crate::aromaticity::kekule_double_bonds;
 use crate::chemistry::{
-    bond_order_sum, calculate_properties, clean_structure, default_hydrogens, implicit_hydrogens,
+    bond_order_sum, calculate_properties, default_hydrogens, implicit_hydrogens,
 };
 use crate::elements::lookup_element;
+use crate::graph::Graph;
 use crate::model::{
     Atom, BondOrder, BondStereo, Document, Page,
     RadicalKind, StructureStyle, DEFAULT_BOND_LENGTH,
 };
+use crate::selection::insert;
+use crate::stereo::{
+    arrange, center_neighbours, double_bond_ends, perceive, smallest_ring_sizes, Center, DoubleBond, Stereo,
+    IMPLICIT,
+};
 
-/// Parse a SMILES string and lay out clean 2D coordinates onto a new or existing Page.
-/// Stereochemistry is not read. The page is left unchanged when the string is invalid.
+/// Atoms added by reading a SMILES string.
+#[derive(Clone, Debug, Default)]
+pub struct SmilesImport {
+    pub ids: Vec<u64>,
+    /// Stereo elements in the string that the drawing does not show.
+    pub lost_stereo: usize,
+}
+
+/// Parse a SMILES string and add the molecule to a page, drawn around a center.
+/// The page is left unchanged when the string is invalid.
 pub fn import_smiles(
     page: &mut Page,
     smiles: &str,
     center_x: f32,
     center_y: f32,
     bond_len: f32,
-) -> Result<Vec<u64>, String> {
-    let mut draft = page.clone();
-    let ids = parse_smiles(&mut draft, smiles, center_x, center_y, bond_len)?;
-    *page = draft;
-    Ok(ids)
+) -> Result<SmilesImport, String> {
+    let mut part = Page::new("");
+    let (stereo, unread) = parse_smiles(&mut part, smiles)?;
+    let missing = arrange(&mut part, &stereo, [center_x, center_y], bond_len);
+    let added = insert(page, &part, egui::Vec2::ZERO);
+    let ids = page.atoms.iter().map(|a| a.id).filter(|id| added.atoms.contains(id)).collect();
+    Ok(SmilesImport { ids, lost_stereo: unread + missing })
 }
 
-fn parse_smiles(
-    page: &mut Page,
-    smiles: &str,
-    center_x: f32,
-    center_y: f32,
-    bond_len: f32,
-) -> Result<Vec<u64>, String> {
-    let s = smiles.trim();
-    if s.is_empty() {
-        return Err("SMILES string is empty.".into());
+/// Neighbour of an atom in the order in which the string lists them.
+#[derive(Clone, Copy, PartialEq)]
+enum Listed {
+    Atom(u64),
+    Hydrogen,
+    /// Ring bond that is still open, by its serial number.
+    Open(usize),
+}
+
+struct OpenRing {
+    atom: u64,
+    order: Option<BondOrder>,
+    slash: Option<bool>,
+    serial: usize,
+}
+
+#[derive(Default)]
+struct SmilesReader {
+    aromatic: HashSet<u64>,
+    /// Aromatic bonds inferred between two lowercase atoms, not written as ':'.
+    inferred: Vec<(u64, u64)>,
+    listed: HashMap<u64, Vec<Listed>>,
+    /// Bonds written with '/' (true) or '\\' (false), from the first atom to the second.
+    slashes: Vec<(u64, u64, bool)>,
+    previous: Option<u64>,
+    order: Option<BondOrder>,
+    slash: Option<bool>,
+}
+
+impl SmilesReader {
+    fn connect(&mut self, page: &mut Page, a: u64, b: u64, order: Option<BondOrder>) {
+        let order = order.unwrap_or_else(|| {
+            if self.aromatic.contains(&a) && self.aromatic.contains(&b) {
+                self.inferred.push((a, b));
+                BondOrder::Aromatic
+            } else {
+                BondOrder::Single
+            }
+        });
+        page.add_bond(a, b, order);
     }
 
+    /// Link a new atom to the previous one and make it the current one.
+    fn attach(&mut self, page: &mut Page, id: u64) {
+        let list = self.listed.entry(id).or_default();
+        if let Some(p) = self.previous {
+            // The preceding atom comes before any hydrogen of the bracket
+            list.insert(0, Listed::Atom(p));
+            self.listed.entry(p).or_default().push(Listed::Atom(id));
+            let order = self.order.take();
+            self.connect(page, p, id, order);
+            if let Some(up) = self.slash {
+                self.slashes.push((p, id, up));
+            }
+        }
+        self.previous = Some(id);
+        self.order = None;
+        self.slash = None;
+    }
+}
+
+/// Read the atoms, bonds and stereochemistry of a SMILES string, without coordinates.
+/// Also returns how many stereo marks have a meaning this reader does not support.
+fn parse_smiles(page: &mut Page, smiles: &str) -> Result<(Stereo, usize), String> {
+    // SMILES stops at whitespace (a name may follow)
+    let Some(s) = smiles.split_whitespace().next() else {
+        return Err("SMILES string is empty.".into());
+    };
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
-    let mut stack: Vec<u64> = Vec::new();
-    let mut ring_open: HashMap<u32, (u64, Option<BondOrder>)> = HashMap::new();
-    let mut prev_atom: Option<u64> = None;
-    let mut pending_bond: Option<BondOrder> = None;
-    let mut created: Vec<u64> = Vec::new();
-    let mut aromatic_atoms: HashSet<u64> = HashSet::new();
+    let mut stack: Vec<Option<u64>> = Vec::new();
+    let mut open: HashMap<u32, OpenRing> = HashMap::new();
+    let mut serial = 0;
+    let mut r = SmilesReader::default();
     let mut declared_h: Vec<(u64, u8)> = Vec::new();
-    // Aromatic bonds that were inferred between two lowercase atoms, not written as ':'
-    let mut inferred_aromatic: Vec<(u64, u64)> = Vec::new();
+    let mut chirality: Vec<(u64, bool)> = Vec::new();
+    let mut unread = 0;
 
     while i < chars.len() {
         let ch = chars[i];
         match ch {
-            ' ' | '\t' | '\n' | '\r' => {
-                break; // SMILES stops at whitespace (name may follow)
-            }
             '.' => {
-                prev_atom = None;
-                pending_bond = None;
+                r.previous = None;
+                r.order = None;
+                r.slash = None;
                 i += 1;
             }
             '(' => {
-                if let Some(p) = prev_atom {
-                    stack.push(p);
-                } else {
+                if r.previous.is_none() {
                     return Err(format!("Unexpected '(' at position {}", i));
                 }
+                stack.push(r.previous);
                 i += 1;
             }
             ')' => {
-                prev_atom = stack.pop();
-                pending_bond = None;
+                r.previous = stack.pop().ok_or_else(|| format!("Unexpected ')' at position {}", i))?;
+                r.order = None;
                 i += 1;
             }
-            '-' => {
-                pending_bond = Some(BondOrder::Single);
-                i += 1;
-            }
-            '=' => {
-                pending_bond = Some(BondOrder::Double);
-                i += 1;
-            }
-            '#' => {
-                pending_bond = Some(BondOrder::Triple);
-                i += 1;
-            }
-            ':' => {
-                pending_bond = Some(BondOrder::Aromatic);
-                i += 1;
-            }
-            '/' | '\\' => {
-                pending_bond = Some(BondOrder::Single);
+            '-' | '=' | '#' | ':' | '/' | '\\' => {
+                r.order = match ch {
+                    '=' => Some(BondOrder::Double),
+                    '#' => Some(BondOrder::Triple),
+                    ':' => Some(BondOrder::Aromatic),
+                    '-' => Some(BondOrder::Single),
+                    // A direction says nothing about aromaticity: "N=c1/sccn1"
+                    _ => None,
+                };
+                r.slash = match ch {
+                    '/' => Some(true),
+                    '\\' => Some(false),
+                    _ => None,
+                };
                 i += 1;
             }
             '%' | '0'..='9' => {
-                let rnum = if ch == '%' {
-                    if i + 2 >= chars.len() {
-                        return Err("Truncated two-digit ring closure".into());
-                    }
-                    let d1 = chars[i + 1].to_digit(10);
-                    let d2 = chars[i + 2].to_digit(10);
+                let digit = |k: usize| chars.get(k).and_then(|c| c.to_digit(10));
+                let number = if ch == '%' {
+                    let (Some(a), Some(b)) = (digit(i + 1), digit(i + 2)) else {
+                        return Err("Invalid % ring number".into());
+                    };
                     i += 3;
-                    match (d1, d2) {
-                        (Some(a), Some(b)) => a * 10 + b,
-                        _ => return Err("Invalid % ring number".into()),
-                    }
+                    a * 10 + b
                 } else {
-                    let d = ch.to_digit(10).unwrap();
                     i += 1;
-                    d
+                    ch.to_digit(10).unwrap_or(0)
                 };
-                let Some(cur) = prev_atom else {
-                    return Err(format!("Ring digit {} without preceding atom", rnum));
+                let Some(cur) = r.previous else {
+                    return Err(format!("Ring digit {} without preceding atom", number));
                 };
-                if let Some((other, open_bond)) = ring_open.remove(&rnum) {
-                    let order = pending_bond
-                        .or(open_bond)
-                        .unwrap_or_else(|| {
-                            if aromatic_atoms.contains(&cur) && aromatic_atoms.contains(&other) {
-                                BondOrder::Aromatic
-                            } else {
-                                BondOrder::Single
-                            }
-                        });
-                    if order == BondOrder::Aromatic {
-                        inferred_aromatic.push((cur, other));
+                let (order, slash) = (r.order.take(), r.slash.take());
+                if let Some(start) = open.remove(&number) {
+                    let known = page.neighbors(cur).iter().any(|(n, _)| *n == start.atom);
+                    if start.atom == cur || known {
+                        return Err(format!("Ring {} joins atoms that are already bonded", number));
                     }
-                    page.add_bond(cur, other, order);
+                    let list = r.listed.entry(start.atom).or_default();
+                    if let Some(slot) = list.iter_mut().find(|l| **l == Listed::Open(start.serial)) {
+                        *slot = Listed::Atom(cur);
+                    }
+                    r.listed.entry(cur).or_default().push(Listed::Atom(start.atom));
+                    r.connect(page, start.atom, cur, order.or(start.order));
+                    if let Some(up) = start.slash {
+                        r.slashes.push((start.atom, cur, up));
+                    } else if let Some(up) = slash {
+                        r.slashes.push((cur, start.atom, up));
+                    }
                 } else {
-                    ring_open.insert(rnum, (cur, pending_bond));
+                    serial += 1;
+                    r.listed.entry(cur).or_default().push(Listed::Open(serial));
+                    open.insert(number, OpenRing { atom: cur, order, slash, serial });
                 }
-                pending_bond = None;
             }
             '[' => {
-                // Bracket atom: [isotope? symbol stereo? Hcount? charge?]
-                i += 1;
-                let start = i;
-                while i < chars.len() && chars[i] != ']' {
-                    i += 1;
-                }
-                if i >= chars.len() {
+                let Some(length) = chars[i..].iter().position(|c| *c == ']') else {
                     return Err("Unclosed '[' in SMILES".into());
-                }
-                let inner: String = chars[start..i].iter().collect();
-                i += 1;
+                };
+                let inner: String = chars[i + 1..i + length].iter().collect();
+                i += length + 1;
                 let parsed = parse_bracket_atom(&inner)?;
-                let is_arom = parsed.aromatic;
-                let id = page.add_atom(parsed.element, center_x, center_y);
+                let id = page.add_atom(parsed.element, 0.0, 0.0);
                 if let Some(a) = page.find_atom_mut(id) {
                     a.isotope = parsed.isotope;
                     a.charge = parsed.charge;
                     a.map_number = parsed.map_number;
                 }
                 declared_h.push((id, parsed.hydrogens));
-                if is_arom {
-                    aromatic_atoms.insert(id);
+                if parsed.aromatic {
+                    r.aromatic.insert(id);
                 }
-                if let Some(p) = prev_atom {
-                    let order = pending_bond.unwrap_or_else(|| {
-                        if is_arom && aromatic_atoms.contains(&p) {
-                            BondOrder::Aromatic
-                        } else {
-                            BondOrder::Single
-                        }
-                    });
-                    if order == BondOrder::Aromatic && pending_bond.is_none() {
-                        inferred_aromatic.push((p, id));
-                    }
-                    page.add_bond(p, id, order);
+                match parsed.chirality {
+                    Chirality::None => {}
+                    Chirality::Tetrahedral { clockwise } => chirality.push((id, clockwise)),
+                    Chirality::Other => unread += 1,
                 }
-                created.push(id);
-                prev_atom = Some(id);
-                pending_bond = None;
+                if parsed.hydrogens == 1 {
+                    r.listed.entry(id).or_default().push(Listed::Hydrogen);
+                }
+                r.attach(page, id);
             }
             _ if ch.is_ascii_alphabetic() => {
-                let (el, is_arom, adv) = parse_organic_atom(&chars[i..])?;
-                i += adv;
-                let id = page.add_atom(el, center_x, center_y);
-                if is_arom {
-                    aromatic_atoms.insert(id);
+                let (element, aromatic, length) = parse_organic_atom(&chars[i..])?;
+                i += length;
+                let id = page.add_atom(element, 0.0, 0.0);
+                if aromatic {
+                    r.aromatic.insert(id);
                 }
-                if let Some(p) = prev_atom {
-                    let order = pending_bond.unwrap_or_else(|| {
-                        if is_arom && aromatic_atoms.contains(&p) {
-                            BondOrder::Aromatic
-                        } else {
-                            BondOrder::Single
-                        }
-                    });
-                    if order == BondOrder::Aromatic && pending_bond.is_none() {
-                        inferred_aromatic.push((p, id));
-                    }
-                    page.add_bond(p, id, order);
-                }
-                created.push(id);
-                prev_atom = Some(id);
-                pending_bond = None;
+                r.attach(page, id);
             }
             _ => {
                 return Err(format!("Unsupported character '{}' at position {}", ch, i));
@@ -203,15 +236,18 @@ fn parse_smiles(
         }
     }
 
-    if created.is_empty() {
+    if page.atoms.is_empty() {
         return Err("No atoms parsed from SMILES.".into());
     }
-    if let Some(rnum) = ring_open.keys().min() {
-        return Err(format!("Ring {} is opened but never closed", rnum));
+    if !stack.is_empty() {
+        return Err("A '(' is never closed".into());
+    }
+    if let Some(number) = open.keys().min() {
+        return Err(format!("Ring {} is opened but never closed", number));
     }
 
     // Two aromatic rings joined without '-' (c1ccccc1c1ccccc1) are linked by a single bond
-    for (a, b) in inferred_aromatic {
+    for (a, b) in std::mem::take(&mut r.inferred) {
         if !connected_without_bond(page, a, b) {
             page.add_bond(a, b, BondOrder::Single);
         }
@@ -222,13 +258,55 @@ fn parse_smiles(
             a.explicit_h = Some(h);
         }
     }
+    let graph = Graph::new(page);
+    let (stereo, meaningless) = r.stereo(&graph, &chirality);
+    Ok((stereo, unread + meaningless))
+}
 
-    // Generate clean initial 2D coordinates via BFS tree layout + clean_structure
-    layout_imported_atoms(page, &created, center_x, center_y, bond_len);
-    let sel: HashSet<u64> = created.iter().copied().collect();
-    clean_structure(page, bond_len, &sel);
+impl SmilesReader {
+    /// Turn the marks of the string into configurations. Counts those that cannot be kept.
+    fn stereo(&self, graph: &Graph, chirality: &[(u64, bool)]) -> (Stereo, usize) {
+        let index: HashMap<u64, usize> = graph.nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+        let mut stereo = Stereo::default();
+        let mut unread = 0;
+        for (id, clockwise) in chirality {
+            let atom = index[id];
+            let listed = self.listed.get(id).map_or(&[][..], Vec::as_slice);
+            let mut order: Vec<usize> = listed
+                .iter()
+                .map(|l| if let Listed::Atom(n) = l { index[n] } else { IMPLICIT })
+                .collect();
+            if order.len() == 3 && !order.contains(&IMPLICIT) {
+                // A lone pair takes the place a hydrogen would have
+                let first_has_none = !listed.iter().any(|l| matches!(l, Listed::Atom(n) if n < id));
+                order.insert(usize::from(!first_has_none), IMPLICIT);
+            }
+            match <[usize; 4]>::try_from(order) {
+                Ok(neighbours) if center_neighbours(graph, atom).is_some() => {
+                    stereo.centers.insert(atom, Center { neighbours, clockwise: *clockwise });
+                }
+                _ => unread += 1,
+            }
+        }
 
-    Ok(created)
+        let sizes = smallest_ring_sizes(graph, &graph.rings());
+        let slash = |end: usize, sub: usize| {
+            self.slashes.iter().find_map(|(first, second, up)| match (index[first], index[second]) {
+                // "F/C" puts F below C and "C/F" puts F above C
+                (a, b) if (a, b) == (end, sub) => Some(*up),
+                (a, b) if (a, b) == (sub, end) => Some(!*up),
+                _ => None,
+            })
+        };
+        for (bond, link) in graph.links.iter().enumerate().filter(|(_, l)| l.order == 2) {
+            let Some(ends) = double_bond_ends(graph, bond, sizes[bond]) else { continue };
+            let marked = |end: usize, subs: &[usize]| subs.iter().find_map(|&s| Some((s, slash(end, s)?)));
+            if let (Some((s, a)), Some((t, b))) = (marked(link.a, &ends[0]), marked(link.b, &ends[1])) {
+                stereo.doubles.insert(bond, DoubleBond { refs: [s, t], together: a == b });
+            }
+        }
+        (stereo, unread)
+    }
 }
 
 /// Whether `a` and `b` stay connected once the bond between them is removed (it is in a ring).
@@ -282,6 +360,15 @@ struct BracketAtom {
     hydrogens: u8,
     charge: i8,
     map_number: Option<u32>,
+    chirality: Chirality,
+}
+
+#[derive(Clone, Copy)]
+enum Chirality {
+    None,
+    Tetrahedral { clockwise: bool },
+    /// Allenes, square planar, trigonal bipyramidal and octahedral centres.
+    Other,
 }
 
 /// Parse the inside of a bracket atom: isotope, symbol, chirality, hydrogens, charge, atom class.
@@ -311,15 +398,20 @@ fn parse_bracket_atom(inner: &str) -> Result<BracketAtom, String> {
         return Err(format!("Unknown element '{}' in '[{}]'", element, inner));
     }
 
-    // Chirality is recognised but not stored: @, @@, @TH1, @SP2...
+    let mut chirality = Chirality::None;
     if cs.get(i) == Some(&'@') {
-        while cs.get(i) == Some(&'@') {
-            i += 1;
-        }
+        i += 1;
+        let double = cs.get(i) == Some(&'@');
+        i += usize::from(double);
+        chirality = Chirality::Tetrahedral { clockwise: double };
         let class: String = cs[i..].iter().take(2).collect();
         if matches!(class.as_str(), "TH" | "AL" | "SP" | "TB" | "OH") {
             i += 2;
-            number(&mut i);
+            let arrangement = number(&mut i).ok_or_else(invalid)?;
+            chirality = match class.as_str() {
+                "TH" => Chirality::Tetrahedral { clockwise: arrangement == 2 },
+                _ => Chirality::Other,
+            };
         }
     }
 
@@ -354,320 +446,17 @@ fn parse_bracket_atom(inner: &str) -> Result<BracketAtom, String> {
         hydrogens,
         charge: charge.clamp(-8, 8) as i8,
         map_number,
+        chirality,
     })
 }
 
-fn layout_imported_atoms(page: &mut Page, ids: &[u64], cx: f32, cy: f32, bond_len: f32) {
-    let id_set: HashSet<u64> = ids.iter().copied().collect();
-    let mut placed: HashSet<u64> = HashSet::new();
-    let mut frag_offset = 0.0f32;
-
-    for &start in ids {
-        if placed.contains(&start) {
-            continue;
-        }
-        let mut q = VecDeque::new();
-        let mut parent_angle: HashMap<u64, f32> = HashMap::new();
-        if let Some(a) = page.find_atom_mut(start) {
-            a.x = cx + frag_offset;
-            a.y = cy;
-        }
-        placed.insert(start);
-        parent_angle.insert(start, -std::f32::consts::FRAC_PI_6);
-        q.push_back(start);
-
-        while let Some(u) = q.pop_front() {
-            let (ux, uy) = page
-                .find_atom(u)
-                .map(|a| (a.x, a.y))
-                .unwrap_or((cx, cy));
-            let base_ang = parent_angle.get(&u).copied().unwrap_or(0.0);
-            let nbs: Vec<u64> = page
-                .neighbors(u)
-                .into_iter()
-                .map(|(nid, _)| nid)
-                .filter(|nid| id_set.contains(nid) && !placed.contains(nid))
-                .collect();
-
-            let k = nbs.len();
-            for (idx, v) in nbs.into_iter().enumerate() {
-                let offset = match (k, idx) {
-                    (1, 0) => {
-                        // Zigzag alternating up/down
-                        if base_ang.sin() >= 0.0 {
-                            -std::f32::consts::FRAC_PI_3
-                        } else {
-                            std::f32::consts::FRAC_PI_3
-                        }
-                    }
-                    (2, 0) => -std::f32::consts::FRAC_PI_3,
-                    (2, 1) => std::f32::consts::FRAC_PI_3,
-                    _ => -std::f32::consts::FRAC_PI_2 + (idx as f32) * std::f32::consts::FRAC_PI_2,
-                };
-                let ang = base_ang + offset;
-                if let Some(av) = page.find_atom_mut(v) {
-                    av.x = ux + ang.cos() * bond_len;
-                    av.y = uy + ang.sin() * bond_len;
-                }
-                placed.insert(v);
-                parent_angle.insert(v, ang);
-                q.push_back(v);
-            }
-        }
-        frag_offset += bond_len * 3.5;
-    }
-
-    // Center the whole imported structure at (cx, cy)
-    let mut mx = 0.0;
-    let mut my = 0.0;
-    for &id in ids {
-        if let Some(a) = page.find_atom(id) {
-            mx += a.x;
-            my += a.y;
-        }
-    }
-    mx /= ids.len().max(1) as f32;
-    my /= ids.len().max(1) as f32;
-    for &id in ids {
-        if let Some(a) = page.find_atom_mut(id) {
-            a.x += cx - mx;
-            a.y += cy - my;
-        }
-    }
-}
-
-/// Generate a SMILES string for the current page (or selected atoms).
-/// Aromatic atoms are written in lowercase. Stereochemistry is not written.
+/// Canonical SMILES of the current page (or selected atoms), with stereochemistry.
 pub fn export_smiles(page: &Page, selected: &HashSet<u64>) -> String {
-    let scope: Vec<u64> = page
-        .atoms
-        .iter()
-        .filter(|a| selected.is_empty() || selected.contains(&a.id))
-        .map(|a| a.id)
-        .collect();
-    if scope.is_empty() {
-        return String::new();
-    }
-    let scope_set: HashSet<u64> = scope.iter().copied().collect();
-    let aromatic: HashSet<u64> = page
-        .bonds
-        .iter()
-        .filter(|b| b.order == BondOrder::Aromatic)
-        .flat_map(|b| [b.a, b.b])
-        .filter(|id| {
-            page.find_atom(*id).is_some_and(|a| {
-                matches!(a.element.as_str(), "B" | "C" | "N" | "O" | "P" | "S" | "Se" | "As")
-            })
-        })
-        .collect();
-
-    // First pass: DFS to find back-edges (ring closures)
-    let mut visited = HashSet::new();
-    let mut parent: HashMap<u64, u64> = HashMap::new();
-    let mut ring_closures: HashMap<(u64, u64), u32> = HashMap::new();
-    let mut next_ring = 1u32;
-
-    fn dfs_rings(
-        u: u64,
-        page: &Page,
-        scope: &HashSet<u64>,
-        visited: &mut HashSet<u64>,
-        parent: &mut HashMap<u64, u64>,
-        ring_closures: &mut HashMap<(u64, u64), u32>,
-        next_ring: &mut u32,
-    ) {
-        visited.insert(u);
-        for (v, _) in page.neighbors(u) {
-            if !scope.contains(&v) {
-                continue;
-            }
-            if !visited.contains(&v) {
-                parent.insert(v, u);
-                dfs_rings(v, page, scope, visited, parent, ring_closures, next_ring);
-            } else if parent.get(&u) != Some(&v) {
-                let key = if u < v { (u, v) } else { (v, u) };
-                ring_closures.entry(key).or_insert_with(|| {
-                    let r = *next_ring;
-                    *next_ring += 1;
-                    r
-                });
-            }
-        }
-    }
-
-    for &id in &scope {
-        if !visited.contains(&id) {
-            dfs_rings(
-                id,
-                page,
-                &scope_set,
-                &mut visited,
-                &mut parent,
-                &mut ring_closures,
-                &mut next_ring,
-            );
-        }
-    }
-
-    // Second pass: emit SMILES
-    let mut emitted = HashSet::new();
-    let mut out_parts = Vec::new();
-
-    struct Graph<'a> {
-        page: &'a Page,
-        scope: &'a HashSet<u64>,
-        aromatic: &'a HashSet<u64>,
-        ring_closures: &'a HashMap<(u64, u64), u32>,
-    }
-
-    fn emit_dfs(
-        u: u64,
-        from: Option<u64>,
-        graph: &Graph,
-        emitted: &mut HashSet<u64>,
-        buf: &mut String,
-    ) {
-        let Graph { page, scope, aromatic, ring_closures } = *graph;
-        emitted.insert(u);
-        if let Some(a) = page.find_atom(u) {
-            buf.push_str(&atom_smiles(page, a, aromatic.contains(&u)));
-        }
-
-        // Emit ring digits attached to u
-        let nbs = page.neighbors(u);
-        for &(v, bd) in &nbs {
-            if !scope.contains(&v) {
-                continue;
-            }
-            let key = if u < v { (u, v) } else { (v, u) };
-            if let Some(&rnum) = ring_closures.get(&key) {
-                if !emitted.contains(&v) {
-                    buf.push_str(bond_smiles(bd.order, aromatic.contains(&u) && aromatic.contains(&v)));
-                }
-                if rnum >= 10 {
-                    buf.push_str(&format!("%{}", rnum));
-                } else {
-                    buf.push_str(&rnum.to_string());
-                }
-            }
-        }
-
-        // Tree children
-        let children: Vec<(u64, BondOrder)> = nbs
-            .into_iter()
-            .filter(|&(v, _)| {
-                scope.contains(&v)
-                    && Some(v) != from
-                    && !emitted.contains(&v)
-                    && !ring_closures.contains_key(&if u < v { (u, v) } else { (v, u) })
-            })
-            .map(|(v, bd)| (v, bd.order))
-            .collect();
-
-        for (idx, (v, order)) in children.iter().enumerate() {
-            let is_last = idx + 1 == children.len();
-            if !is_last {
-                buf.push('(');
-            }
-            buf.push_str(bond_smiles(*order, aromatic.contains(&u) && aromatic.contains(v)));
-            emit_dfs(*v, Some(u), graph, emitted, buf);
-            if !is_last {
-                buf.push(')');
-            }
-        }
-    }
-
-    let graph = Graph {
-        page,
-        scope: &scope_set,
-        aromatic: &aromatic,
-        ring_closures: &ring_closures,
-    };
-    for &id in &scope {
-        if !emitted.contains(&id) {
-            let mut s = String::new();
-            emit_dfs(id, None, &graph, &mut emitted, &mut s);
-            out_parts.push(s);
-        }
-    }
-    out_parts.join(".")
-}
-
-fn bond_smiles(order: BondOrder, between_aromatic: bool) -> &'static str {
-    match order {
-        BondOrder::Single | BondOrder::Coordinating if between_aromatic => "-",
-        BondOrder::Single | BondOrder::Coordinating => "",
-        BondOrder::Double => "=",
-        BondOrder::Triple => "#",
-        BondOrder::Aromatic if between_aromatic => "",
-        BondOrder::Aromatic => ":",
-    }
-}
-
-/// One SMILES atom, in brackets whenever a reader would otherwise infer another hydrogen count.
-fn atom_smiles(page: &Page, a: &Atom, aromatic: bool) -> String {
-    let symbol = if aromatic { a.element.to_ascii_lowercase() } else { a.element.clone() };
-    let h = implicit_hydrogens(page, a);
-    let inferred_h = if a.custom_label.is_some() {
-        Some(h)
-    } else {
-        smiles_inferred_hydrogens(page, a, aromatic)
-    };
-    if a.charge == 0 && a.isotope.is_none() && a.map_number.is_none() && inferred_h == Some(h) {
-        return symbol;
-    }
-
-    let mut out = String::from("[");
-    if let Some(iso) = a.isotope {
-        out.push_str(&iso.to_string());
-    }
-    out.push_str(&symbol);
-    match h {
-        0 => {}
-        1 => out.push('H'),
-        n => out.push_str(&format!("H{}", n)),
-    }
-    match a.charge {
-        0 => {}
-        1 => out.push('+'),
-        -1 => out.push('-'),
-        c => out.push_str(&format!("{:+}", c)),
-    }
-    if let Some(n) = a.map_number {
-        out.push_str(&format!(":{}", n));
-    }
-    out.push(']');
-    out
-}
-
-/// Hydrogens a SMILES reader assumes for an atom written without brackets.
-/// `None` when the element must always be written in brackets.
-fn smiles_inferred_hydrogens(page: &Page, a: &Atom, aromatic: bool) -> Option<u8> {
-    let valences: &[i32] = match a.element.as_str() {
-        "B" => &[3],
-        "C" => &[4],
-        "N" | "P" => &[3, 5],
-        "O" => &[2],
-        "S" => &[2, 4, 6],
-        "F" | "Cl" | "Br" | "I" => &[1],
-        _ => return None,
-    };
-    if aromatic {
-        if a.element != "C" {
-            return Some(0);
-        }
-        let sigma: i32 = page
-            .neighbors(a.id)
-            .iter()
-            .map(|(_, b)| match b.order {
-                BondOrder::Aromatic => 1,
-                other => other.valence_contribution() as i32,
-            })
-            .sum();
-        return Some((3 - sigma).max(0) as u8);
-    }
-    let used = bond_order_sum(page, a.id);
-    Some(valences.iter().find(|v| **v >= used).map_or(0, |v| (v - used) as u8))
+    let graph = Graph::new(page);
+    let (stereo, _) = perceive(page, &graph, &graph.rings());
+    let scope: Vec<bool> = page.atoms.iter().map(|a| selected.is_empty() || selected.contains(&a.id)).collect();
+    let map_numbers: Vec<Option<u32>> = page.atoms.iter().map(|a| a.map_number).collect();
+    crate::canon::smiles(&graph, &scope, &map_numbers, &stereo)
 }
 
 /// Largest atom or bond count that fits the three-digit V2000 counts line.
@@ -726,7 +515,7 @@ pub fn export_mol_v2000(page: &Page) -> Result<String, String> {
         let h = implicit_hydrogens(page, a);
         let mut automatic = a.clone();
         automatic.explicit_valence = None;
-        let valence = if a.custom_label.is_some() || h == default_hydrogens(page, &automatic) {
+        let valence = if a.custom_label.is_some() || h == default_hydrogens(&automatic, bond_order_sum(page, a.id)) {
             0
         } else {
             match bond_order_sum(page, a.id) + h as i32 {
@@ -755,6 +544,8 @@ pub fn export_mol_v2000(page: &Page) -> Result<String, String> {
         let stereo = match b.stereo {
             BondStereo::None => 0,
             BondStereo::UpWedge => 1,
+            // Cis or trans, either one
+            BondStereo::UndefinedWavy if b.order == BondOrder::Double => 3,
             BondStereo::UndefinedWavy => 4,
             BondStereo::DownHash => 6,
         };
@@ -941,6 +732,7 @@ pub fn import_mol_v2000(
             if let Some(bd) = page.find_bond_mut(bid) {
                 bd.stereo = match st {
                     1 => BondStereo::UpWedge,
+                    3 if order == BondOrder::Double => BondStereo::UndefinedWavy,
                     4 => BondStereo::UndefinedWavy,
                     6 => BondStereo::DownHash,
                     _ => BondStereo::None,
@@ -1120,8 +912,9 @@ pub fn import_smiles_file(
     center_x: f32,
     center_y: f32,
     bond_len: f32,
-) -> Result<Vec<Page>, String> {
+) -> Result<(Vec<Page>, usize), String> {
     let mut pages = Vec::new();
+    let mut lost_stereo = 0;
     for (idx, raw_line) in smi_text.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -1138,14 +931,15 @@ pub fn import_smiles_file(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Page {}", idx + 1));
         let mut page = Page::new(name);
-        import_smiles(&mut page, smi, center_x, center_y, bond_len)
+        let read = import_smiles(&mut page, smi, center_x, center_y, bond_len)
             .map_err(|e| format!("Line {}: {}", idx + 1, e))?;
+        lost_stereo += read.lost_stereo;
         pages.push(page);
     }
     if pages.is_empty() {
         return Err("No valid SMILES lines found in file.".into());
     }
-    Ok(pages)
+    Ok((pages, lost_stereo))
 }
 
 /// Export the current page to standard XYZ molecular coordinates (in Angstroms).

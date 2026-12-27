@@ -100,16 +100,18 @@ Implementado en diciembre de 2026. Los tests están en `app/src/chemistry_tests.
 
 ### 0.3: núcleo químico confiable
 
-- [ ] **M** Grafo molecular separado del dibujo, con índice de adyacencia. Hoy `find_atom` y `neighbors` recorren listas completas
-- [ ] **M** Percepción de anillos SSSR (Q7)
-- [ ] **M** Modelo de aromaticidad documentado, con Kekulización por emparejamiento en sistemas fusionados (Q3)
-- [ ] **L** Estereoquímica: reglas CIP jerárquicas para R/S, E/Z, y lectura y escritura en SMILES (Q4, Q5)
-- [ ] **M** SMILES canónico (los átomos aromáticos ya se escriben en minúscula)
-- [ ] **L** Nuevo layout 2D: plantillas para sistemas de anillos, ángulos ideales y resolución de choques (F4)
-- [ ] **M** Panel de validación: valencia, carga, estereocentros sin definir y enlaces superpuestos, con acceso directo a cada problema
-- [ ] **S** Patrón isotópico simulado y aductos `[M+Na]+`, `[M+K]+`, `[M+NH4]+`
+- [x] **M** Grafo molecular separado del dibujo, con índice de adyacencia. Hoy `find_atom` y `neighbors` recorren listas completas
+- [x] **M** Percepción de anillos SSSR (Q7)
+- [x] **M** Modelo de aromaticidad documentado, con Kekulización por emparejamiento en sistemas fusionados (Q3)
+- [x] **L** Estereoquímica: reglas CIP jerárquicas para R/S, E/Z, y lectura y escritura en SMILES (Q4, Q5)
+- [x] **M** SMILES canónico (los átomos aromáticos ya se escriben en minúscula)
+- [x] **L** Nuevo layout 2D: plantillas para sistemas de anillos, ángulos ideales y resolución de choques (F4)
+- [x] **M** Panel de validación: valencia, carga, estereocentros sin definir y enlaces superpuestos, con acceso directo a cada problema
+- [x] **S** Patrón isotópico simulado y aductos `[M+Na]+`, `[M+K]+`, `[M+NH4]+`
 
 **Criterio de cierre:** importar, exportar y reimportar un conjunto amplio de moléculas conserva fórmula, conectividad y estereoquímica, comparado con valores de referencia externos guardados como datos de prueba.
+
+**Quedan para más adelante:** reglas CIP 3 a 5, alenos y atropisómeros; lectura de estereoquímica en vistas 3D rotadas.
 
 ### 0.4: interoperabilidad y reacciones
 

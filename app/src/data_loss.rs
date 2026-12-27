@@ -1,7 +1,6 @@
 //! What a document would lose if it were written to a chemistry interchange format.
 
-use crate::chemistry::find_small_rings;
-use crate::model::{BondOrder, BondStereo, Document, Page, RadicalKind};
+use crate::model::{BondOrder, Document, Page, RadicalKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterchangeFormat {
@@ -55,9 +54,6 @@ pub fn lost_content(doc: &Document, format: InterchangeFormat) -> Vec<&'static s
             if any_atom(&|_| true) {
                 lost.push("The 2D layout (it is redrawn when the file is opened)");
             }
-            if pages.iter().any(|p| has_stereochemistry(p)) {
-                lost.push("Stereochemistry (R/S and E/Z)");
-            }
             if any_atom(&|a| a.radical != RadicalKind::None) {
                 lost.push("Radical type");
             }
@@ -72,44 +68,4 @@ pub fn lost_content(doc: &Document, format: InterchangeFormat) -> Vec<&'static s
         }
     }
     lost
-}
-
-/// Whether a page has wedge, hash or wavy bonds, or a double bond that could be E or Z.
-pub fn has_stereochemistry(page: &Page) -> bool {
-    if page.bonds.iter().any(|b| b.stereo != BondStereo::None) {
-        return true;
-    }
-    let rings = find_small_rings(page);
-    page.bonds.iter().any(|b| {
-        b.order == BondOrder::Double
-            && !rings.iter().any(|r| r.contains(&b.a) && r.contains(&b.b))
-            && has_distinct_sides(page, b.a, b.b)
-            && has_distinct_sides(page, b.b, b.a)
-    })
-}
-
-/// False when an sp2 atom has no substituent, or two identical terminal ones, away from `partner`.
-fn has_distinct_sides(page: &Page, atom_id: u64, partner: u64) -> bool {
-    let nbs = page.neighbors(atom_id);
-    if nbs.iter().any(|(id, b)| *id != partner && b.order != BondOrder::Single) {
-        return false; // allenes, sulfones and similar centres
-    }
-    let subs: Vec<u64> = nbs.iter().map(|(id, _)| *id).filter(|id| *id != partner).collect();
-    let is_leaf = |id: u64| page.neighbors(id).len() == 1;
-    match subs.as_slice() {
-        [_] => true,
-        [x, y] => {
-            let same_element = page.find_atom(*x).map(|a| &a.element) == page.find_atom(*y).map(|a| &a.element);
-            !(same_element && is_leaf(*x) && is_leaf(*y))
-        }
-        _ => false,
-    }
-}
-
-/// Whether a SMILES string carries stereochemistry, which the importer does not read yet.
-pub fn smiles_has_stereo(smiles: &str) -> bool {
-    smiles
-        .split_whitespace()
-        .next()
-        .is_some_and(|s| s.contains(['@', '/', '\\']))
 }

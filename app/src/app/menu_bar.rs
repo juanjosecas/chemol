@@ -464,11 +464,7 @@ impl MolSketchApp {
 
                     ui.menu_button("Tools", |ui| {
                         if ui.button("Clean Structure   F9").clicked() {
-                            self.push_undo();
-                            let bl = self.doc.style.bond_length_px();
-                            let sel = self.selected_atoms.clone();
-                            clean_structure(self.doc.page_mut(), bl, &sel);
-                            self.status_msg = "Cleaned structure geometry (F9)".into();
+                            self.clean();
                             ui.close_menu();
                         }
                         if ui.button("3D Structure Optimization   Ctrl+Shift+3").clicked() {
@@ -522,13 +518,13 @@ impl MolSketchApp {
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Generate Stereo Descriptors (R/S, Experimental)")
-                            .on_hover_text("Compares only the atomic number of direct neighbours. Centres that need the full CIP rules are left without a descriptor.").clicked() {
+                        if ui.button("Generate Stereo Descriptors (R/S, E/Z)")
+                            .on_hover_text("CIP rules 1 and 2. Centres and double bonds that need the later rules are left without a descriptor.").clicked() {
                             self.push_undo();
-                            let found = generate_stereo_descriptors(self.doc.page_mut());
+                            let found = crate::stereo::label_page(self.doc.page_mut());
                             self.doc.style.show_stereo_descriptors = true;
                             self.status_msg = format!(
-                                "R/S (experimental): {} assigned, {} left undetermined",
+                                "R/S and E/Z: {} assigned, {} left undetermined",
                                 found.assigned, found.undetermined
                             );
                             ui.close_menu();
@@ -605,6 +601,11 @@ impl MolSketchApp {
                             self.show_props_panel = !self.show_props_panel;
                             ui.close_menu();
                         }
+                        if ui.button("Check Structure...")
+                            .on_hover_text("List valence, charge, stereochemistry and overlap problems").clicked() {
+                            self.validation_open = true;
+                            ui.close_menu();
+                        }
                         if ui.button("Copy Molecular Formula").clicked() {
                             let p = calculate_properties(self.doc.page(), &self.selected_atoms);
                             ctx.copy_text(p.formula_plain.clone());
@@ -614,7 +615,7 @@ impl MolSketchApp {
                         if ui.button("Copy SMILES").clicked() {
                             let smi = export_smiles(self.doc.page(), &self.selected_atoms);
                             ctx.copy_text(smi.clone());
-                            self.status_msg = format!("Copied SMILES: {}{}", smi, self.smiles_stereo_note());
+                            self.status_msg = format!("Copied SMILES: {}", smi);
                             ui.close_menu();
                         }
                     });

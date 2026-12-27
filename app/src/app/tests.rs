@@ -39,6 +39,9 @@ fn make_test_app(ctx: &Context) -> MolSketchApp {
         hovered_bond: None,
         pointer_world: None,
         canvas_center: Pos2::new(410.0, 280.0),
+        derived: None,
+        labelled_pages: Vec::new(),
+        validation_open: false,
         recovery: None,
         leftover_copies: Vec::new(),
         continuous_anchor: None,
@@ -133,7 +136,7 @@ fn save_and_load_formats_roundtrip() {
     // SMILES file round-trip
     let smi = export_smiles_file(&doc);
     assert!(!smi.trim().is_empty());
-    let smi_pages = import_smiles_file(&smi, 410.0, 275.0, style.bond_length_px()).expect("SMI import");
+    let smi_pages = import_smiles_file(&smi, 410.0, 275.0, style.bond_length_px()).expect("SMI import").0;
     assert_eq!(smi_pages.len(), 1);
     assert!(!smi_pages[0].atoms.is_empty());
 
@@ -499,4 +502,39 @@ fn unsaved_work_survives_an_unexpected_exit() {
     app.recovery.take().unwrap().finish();
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn clicking_a_problem_selects_and_centers_it() {
+    let bl = 46.0;
+    let mut app = make_test_app(&Context::default());
+    import_smiles(app.doc.page_mut(), "CC(N)C(=O)O", 900.0, 700.0, bl).unwrap();
+    let issues = check(app.doc.page());
+    app.go_to(&issues[0]);
+    let id = app.doc.page().atoms[1].id;
+    assert_eq!(app.selected_atoms, HashSet::from([id]));
+    // The window opens and survives a frame, and the results follow the drawing
+    app.validation_open = true;
+    let ctx = Context::default();
+    let _ = ctx.run(Default::default(), |ctx| app.draw_validation(ctx));
+    assert_eq!(app.derived().issues.as_ref().unwrap().len(), 1);
+    app.doc.page_mut().atoms.clear();
+    app.doc.page_mut().bonds.clear();
+    assert!(app.derived().issues.is_none());
+}
+
+#[test]
+fn descriptors_follow_the_drawing_while_shown() {
+    let mut app = make_test_app(&Context::default());
+    import_smiles(app.doc.page_mut(), "C[C@H](N)C(=O)O", 400.0, 300.0, 46.0).unwrap();
+    app.refresh_descriptors();
+    assert!(app.doc.page().atoms[1].stereo_descriptor.is_none());
+    app.doc.style.show_stereo_descriptors = true;
+    app.refresh_descriptors();
+    let first = app.doc.page().atoms[1].stereo_descriptor.clone().unwrap();
+    for b in &mut app.doc.page_mut().bonds {
+        b.stereo = b.stereo.turned_over();
+    }
+    app.refresh_descriptors();
+    assert_ne!(app.doc.page().atoms[1].stereo_descriptor.clone().unwrap(), first);
 }

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::aromaticity::set_aromaticity;
 use crate::chemistry::*;
-use crate::data_loss::{has_stereochemistry, lost_content, smiles_has_stereo, InterchangeFormat};
+use crate::data_loss::{lost_content, InterchangeFormat};
 use crate::export::export_svg;
 use crate::formats::*;
 use crate::model::*;
@@ -270,7 +270,7 @@ fn center(elements: [&str; 3], stereo: BondStereo, wide_end_at_center: bool) -> 
 #[test]
 fn stereodescriptors_are_right_or_absent() {
     let label = |mut page: Page| {
-        let summary = generate_stereo_descriptors(&mut page);
+        let summary = crate::stereo::label_page(&mut page);
         (page.atoms[0].stereo_descriptor.clone(), summary.undetermined)
     };
     use BondStereo::{DownHash, UpWedge};
@@ -283,8 +283,8 @@ fn stereodescriptors_are_right_or_absent() {
     assert_eq!(label(center(["F", "Br", "Cl"], UpWedge, false)), (r, 0));
     // The wide end of a wedge says nothing about this atom
     assert_eq!(label(center(["Br", "Cl", "F"], UpWedge, true)), (None, 0));
-    // Alanine-like tie between two carbons needs the full CIP rules
-    assert_eq!(label(center(["N", "C", "C"], UpWedge, false)), (None, 1));
+    // Two equal substituents: there is no stereocentre
+    assert_eq!(label(center(["N", "C", "C"], UpWedge, false)), (None, 0));
 }
 
 #[test]
@@ -300,18 +300,6 @@ fn lost_content_is_listed_per_format() {
     assert!(lost_content(&doc, Sdf).is_empty());
     doc.pages[0].atoms[0].custom_label = Some("R".into());
     assert_eq!(lost_content(&doc, Sdf).len(), 1);
-}
-
-#[test]
-fn stereochemistry_that_smiles_would_lose_is_detected() {
-    assert!(smiles_has_stereo("N[C@@H](C)C(=O)O alanine"));
-    assert!(smiles_has_stereo("F/C=C/F"));
-    assert!(!smiles_has_stereo("CCO name/with@signs"));
-    assert!(has_stereochemistry(&read("FC=CF")));
-    assert!(has_stereochemistry(&center(["Br", "Cl", "F"], BondStereo::UpWedge, false)));
-    for s in ["C=CC", "CC(C)=CC", "CC(=O)C", "C1=CCCCC1", "c1ccccc1", "CS(=O)(=O)C"] {
-        assert!(!has_stereochemistry(&read(s)), "{s}");
-    }
 }
 
 #[test]

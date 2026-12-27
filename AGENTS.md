@@ -19,9 +19,14 @@ It is aimed mainly at research use. Its workflow is inspired by classic desktop 
   - `app/src/main.rs` — Entry point, CLI flag parsing (`--screenshot`, `--theme`, `--open-theme-picker`, `--open-style-settings`), and `eframe` viewport setup.
   - `app/src/model.rs` — Core data model: `Document`, `Page`, `Atom`, `Bond`, `ReactionArrow`, `ReactionPlus`, `PolymerBracket`, `DrawObject`, `StructureStyle`, `PublisherGuideline`, `DisplayPreferences`.
   - `app/src/elements.rs` — Periodic table (`ElementInfo`, `ElementCategory`, `lookup_element`, `lookup_by_z`) with IUPAC atomic weights and default valences.
-  - `app/src/chemistry.rs` — Valence and implicit hydrogen rules, small-ring detection, aromaticity conversion, molecular properties (formula, exact mass, ion *m/z*, elemental %, estimated physicochemical properties), 2D clean, 3D optimization/rotation, tautomers, stereo descriptors, renumbering, flips, and transforms.
+  - `app/src/chemistry.rs` — Valence and implicit hydrogen rules, aromaticity conversion, molecular properties (formula, exact mass, ion *m/z*, elemental %, estimated physicochemical properties), 2D clean, 3D optimization/rotation, tautomers, renumbering, flips, and transforms.
+  - `app/src/graph.rs` — Molecular graph with adjacency, smallest set of smallest rings, and the aromaticity model for SMILES and CIP.
+  - `app/src/stereo.rs` — Reading and drawing stereochemistry, CIP descriptors, and Clean. Use `snapshot`/`restore` around edits that change the neighbours of a centre.
+  - `app/src/canon.rs` — Canonical atom order and SMILES writer.
+  - `app/src/layout.rs` — 2D coordinates for a graph.
+  - `app/src/validate.rs` — Structure check, shown by `app/src/ui/validation.rs`.
   - `app/src/aromaticity.rs` — Kekulé assignment by maximum matching and the aromatic/Kekulé toggle.
-  - `app/src/isotopes.rs` — Isotopic masses from NIST.
+  - `app/src/isotopes.rs` — Isotopic masses and abundances from NIST, and isotope patterns.
   - `app/src/data_loss.rs` — What each interchange format cannot store. Update it when a format or the model changes.
   - `app/src/storage.rs` — Atomic file writes. Use `write_atomic` instead of `std::fs::write` for user files.
   - `app/src/recovery.rs` — Copies of unsaved work, offered after an unexpected exit.
@@ -29,6 +34,7 @@ It is aimed mainly at research use. Its workflow is inspired by classic desktop 
   - `app/src/scene.rs` — `Surface` trait (implemented by egui's `Painter` and by the recorder for vector formats), text layout and bond clipping.
   - `app/src/export/` — SVG, PDF and PNG writers, and font metrics. They never draw page content themselves; that belongs in `render_page_content`.
   - `app/src/ui/` — Dialogs that do not depend on the application state.
+  - `app/src/structure_tests.rs` — Rings, layout, CIP and SMILES against `reference_structures.tsv`. `check_external` writes results for a list of SMILES, to compare with other programs.
   - `app/src/chemistry_tests.rs` & `app/tests/data/` — Chemistry and format regression tests with PubChem reference values.
   - `app/src/templates.rs` — Built-in chemical template library (`Cycles`, `Chains`, `C-Groups`, `Miscellaneous`, `Amino Acids`, `Protecting Groups`) plus free placement, atom attachment, and bond fusion.
   - `app/src/formats.rs` — Parsers and writers for `.chemol.json` (and `.molsketch.json`), SMILES, MOL V2000, SDF and XYZ (with automatic bond perception).

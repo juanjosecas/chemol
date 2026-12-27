@@ -352,6 +352,38 @@ pub(super) fn prop_grid(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)], th
         });
 }
 
+/// Calculated isotope pattern of the molecular ion, as bars with their m/z and height.
+pub(super) fn isotope_chart(ui: &mut egui::Ui, props: &MolecularProperties, theme: &ThemePalette) {
+    let small = |text: String| egui::RichText::new(text).size(10.5).color(theme.on_surface_muted);
+    let Some(peaks) = &props.pattern else {
+        ui.label(small("No isotope pattern: an element has no natural isotopic composition.".into()));
+        return;
+    };
+    ui.label(small(format!("Isotope pattern of {} (calculated)", props.ions.first().map_or("M", |i| i.0))));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let (Some(first), Some(last)) = (peaks.first(), peaks.last()) else { return };
+    let span = (last.mass - first.mass).max(3.0);
+    let base = rect.bottom() - 1.0;
+    painter.line_segment(
+        [Pos2::new(rect.left(), base), Pos2::new(rect.right(), base)],
+        Stroke::new(1.0_f32, theme.border),
+    );
+    for p in peaks {
+        let x = rect.left() + 8.0 + (rect.width() - 16.0) * ((p.mass - first.mass) / span) as f32;
+        let top = base - (rect.height() - 4.0) * (p.height / 100.0) as f32;
+        painter.line_segment([Pos2::new(x, base), Pos2::new(x, top)], Stroke::new(2.5_f32, theme.primary));
+    }
+    let mut shown: Vec<&Peak> = peaks.iter().filter(|p| p.height >= 1.0).collect();
+    shown.sort_by(|a, b| b.height.total_cmp(&a.height));
+    shown.truncate(6);
+    shown.sort_by(|a, b| a.mass.total_cmp(&b.mass));
+    let rows: Vec<(String, String)> =
+        shown.iter().map(|p| (format!("m/z {:.4}", p.mass), format!("{:.1}%", p.height))).collect();
+    let rows: Vec<(&str, String)> = rows.iter().map(|(a, b)| (a.as_str(), b.clone())).collect();
+    prop_grid(ui, "isotope_grid", &rows, theme);
+}
+
 pub(super) fn paint_template_preview(
     painter: &egui::Painter,
     rect: Rect,

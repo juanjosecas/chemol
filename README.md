@@ -20,13 +20,15 @@ It combines fast 2D skeletal drawing, reaction scheme tools, live molecular prop
 - **Chemistry Engine**
   - Live **Calculated Properties** panel: molecular formula, exact mass, molecular weight, *m/z* ions (`M+`, `[M+H]+`, `M-`, `[M-H]-`), elemental composition %, ring count, and estimated physicochemical properties (Molar Refractivity, Molar Volume, Parachor, Index of Refraction, Surface Tension, Density, Polarizability, Boiling Point).
   - Valence validation and implicit hydrogen calculation (`Off`, `Hetero`, `Hetero & Terminal`, `All`).
-  - **2D Clean**, **3D Coordinate Optimization** & interactive 3D rotation, aromaticity/Kekulé toggling, tautomer toggling, explicit H add/remove, flips, rotations, and stereo descriptors.
+  - **2D Clean**, **3D Coordinate Optimization** & interactive 3D rotation, aromaticity/Kekulé toggling, tautomer toggling, explicit H add/remove, flips and rotations that keep the configuration, and R/S and E/Z descriptors (CIP rules 1 and 2).
+  - **Structure check** for valence, charge, stereochemistry and overlaps, with direct access to each problem.
+  - Isotope pattern and common adducts for mass spectrometry.
 - **Publication Styles & Modern UI Themes**
   - Pre-defined journal presets (*Default*, *ACS*, *Angewandte Chemie*, *Elsevier*, *Nature*, *Royal Society of Chemistry*, *Synlett*, *Synthesis*, *Tetrahedron*, etc.) with live WYSIWYG previews and custom user styles.
   - Multi-palette Light/Dark UI themes (including *Nord*, *Catppuccin*, and classic light chrome).
 - **Scientific Format I/O**
   - **Project**: `.chemol.json` (plus backward-compatible `.molsketch.json` import).
-  - **Chemistry**: SMILES (`.smi`), MDL MOL V2000 (`.mol`), multi-page SDF (`.sdf`), XYZ (`.xyz`, with automatic bond perception).
+  - **Chemistry**: canonical SMILES with stereochemistry (`.smi`), MDL MOL V2000 (`.mol`), multi-page SDF (`.sdf`), XYZ (`.xyz`, with automatic bond perception).
   - **Graphics**: Vector `.svg` and `.pdf`, and `.png` from 150 to 1200 dpi with optional transparent background. All of them match the canvas.
 
 ---
@@ -124,6 +126,11 @@ See [AGENTS.md](AGENTS.md) for detailed architecture notes and development conve
         ├── app/           # Commands, menus, panels, dialogs, canvas input & tests
         ├── model.rs       # Document, Page, Atom, Bond, Style & Preferences types
         ├── chemistry.rs   # Valence, properties, 2D clean, 3D opt, tautomers, stereo
+        ├── graph.rs       # Molecular graph, rings, aromaticity model
+        ├── stereo.rs      # Wedges, E/Z and CIP descriptors
+        ├── canon.rs       # Canonical order and SMILES
+        ├── layout.rs      # 2D coordinates
+        ├── validate.rs    # Structure check
         ├── aromaticity.rs # Kekulé assignment for aromatic systems
         ├── isotopes.rs    # Isotopic masses (NIST)
         ├── data_loss.rs   # What each file format cannot store

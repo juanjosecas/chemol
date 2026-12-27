@@ -325,7 +325,10 @@ impl MolSketchApp {
                                     }
                                 }
                                 StructureTool::UndefinedStereo => {
-                                    bd.order = BondOrder::Single;
+                                    // On a double bond it means E or Z unknown
+                                    if bd.order != BondOrder::Double {
+                                        bd.order = BondOrder::Single;
+                                    }
                                     bd.stereo = BondStereo::UndefinedWavy;
                                 }
                                 StructureTool::AromaticBond => {

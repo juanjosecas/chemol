@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::aromaticity::kekule_double_bonds;
 use crate::elements::lookup_element;
-use crate::isotopes::isotope_mass;
+use crate::graph::{find_rings, Graph};
+use crate::isotopes::{isotope_mass, isotope_pattern, Peak};
 use crate::model::{Atom, BondOrder, BondStereo, Page, DEFAULT_BOND_LENGTH};
 
 /// Electron mass in Da (CODATA, rounded), used to correct ion m/z values.
@@ -14,15 +15,31 @@ pub const MASS_ZERO_THRESHOLD_DA: f64 = 1e-6;
 /// Monoisotopic hydrogen atom mass (1H) used for [M+H]+ and [M-H]- ions.
 pub const HYDROGEN_MONO_MASS_DA: f64 = 1.007825;
 
-/// Ion m/z from a neutral mass (see DESIGN.md, section 2):
-/// z = max(z_charge, 1); positive ions subtract ELECTRON_MASS_DA, negative ions add ELECTRON_MASS_DA.
-pub fn calc_ion_mz(mass: f64, positive: bool, z_charge: u32) -> f64 {
-    let z = z_charge.max(1) as f64;
-    if positive {
-        (mass / z - ELECTRON_MASS_DA).max(0.0)
-    } else {
-        mass / z + ELECTRON_MASS_DA
+/// *m/z* of an ion from the mass of its atoms, corrected for the electrons lost or gained.
+pub fn mass_to_charge(mass: f64, charge: i32) -> f64 {
+    let z = f64::from(charge);
+    ((mass - z * ELECTRON_MASS_DA) / z.abs()).max(0.0)
+}
+
+/// Ions of a neutral molecule, or the ion itself if the structure has a net charge.
+fn ions(mass: f64, charge: i32) -> Vec<(&'static str, f64)> {
+    if charge != 0 {
+        return vec![("Ion as drawn", mass_to_charge(mass, charge))];
     }
+    let mono = |symbol: &str| lookup_element(symbol).map_or(0.0, |e| e.monoisotopic_mass);
+    let h = HYDROGEN_MONO_MASS_DA;
+    let mut out = vec![
+        ("M+•", mass_to_charge(mass, 1)),
+        ("M−•", mass_to_charge(mass, -1)),
+        ("[M+H]+", mass_to_charge(mass + h, 1)),
+        ("[M+NH4]+", mass_to_charge(mass + mono("N") + 4.0 * h, 1)),
+        ("[M+Na]+", mass_to_charge(mass + mono("Na"), 1)),
+        ("[M+K]+", mass_to_charge(mass + mono("K"), 1)),
+    ];
+    if mass > h {
+        out.push(("[M−H]−", mass_to_charge(mass - h, -1)));
+    }
+    out
 }
 
 /// Calculated mass properties and estimated physicochemical properties.
@@ -34,10 +51,13 @@ pub struct MolecularProperties {
     pub composition: Vec<(String, f64)>,
     pub monoisotopic_mass: f64,
     pub nominal_mass: u64,
-    pub m_plus: f64,
-    pub m_minus: f64,
-    pub m_plus_h: f64,
-    pub m_minus_h: f64,
+    /// Sum of the formal charges.
+    pub charge: i32,
+    /// Name and *m/z* of the ions to look for in a mass spectrum.
+    pub ions: Vec<(&'static str, f64)>,
+    /// Isotope pattern of the molecular ion, as *m/z* and relative height.
+    /// `None` if an element has no natural isotopic composition.
+    pub pattern: Option<Vec<Peak>>,
     pub molar_refractivity: f64,
     pub molar_volume: f64,
     pub parachor: f64,
@@ -98,21 +118,24 @@ pub fn charged_valences(atom: &Atom) -> Vec<i32> {
 }
 
 /// Implicit hydrogens on an atom: a declared count if there is one, otherwise the number
-/// that fills the lowest standard valence.
+/// that fills the lowest standard valence. For every atom of a page, `Graph` is much faster.
 pub fn implicit_hydrogens(page: &Page, atom: &Atom) -> u8 {
+    hydrogens_for(atom, bond_order_sum(page, atom.id))
+}
+
+/// Implicit hydrogens of an atom whose bond orders add up to `bond_sum`.
+pub fn hydrogens_for(atom: &Atom, bond_sum: i32) -> u8 {
     if atom.custom_label.is_some() {
         return 0;
     }
-    if atom.explicit_valence.is_none() {
-        if let Some(h) = atom.explicit_h {
-            return h;
-        }
+    match atom.explicit_h {
+        Some(h) if atom.explicit_valence.is_none() => h,
+        _ => default_hydrogens(atom, bond_sum),
     }
-    default_hydrogens(page, atom)
 }
 
-/// Implicit hydrogens from the valence rules alone, ignoring any declared count on this atom.
-pub fn default_hydrogens(page: &Page, atom: &Atom) -> u8 {
+/// Implicit hydrogens from the valence rules alone, ignoring any declared count.
+pub fn default_hydrogens(atom: &Atom, bond_sum: i32) -> u8 {
     // Only common main-group nonmetals and metalloids are filled automatically
     if !matches!(
         atom.element.as_str(),
@@ -120,7 +143,7 @@ pub fn default_hydrogens(page: &Page, atom: &Atom) -> u8 {
     ) {
         return 0;
     }
-    let used = bond_order_sum(page, atom.id) + atom.radical.electron_count() as i32;
+    let used = bond_sum + atom.radical.electron_count() as i32;
     if let Some(v) = atom.explicit_valence {
         return (v as i32 - used).clamp(0, 8) as u8;
     }
@@ -145,105 +168,8 @@ pub fn is_overvalent(page: &Page, atom: &Atom) -> bool {
 
 /// Find connected fragments (sets of atom IDs).
 pub fn connected_fragments(page: &Page) -> Vec<Vec<u64>> {
-    let mut adj: HashMap<u64, Vec<u64>> = HashMap::new();
-    for a in &page.atoms {
-        adj.entry(a.id).or_default();
-    }
-    for b in &page.bonds {
-        adj.entry(b.a).or_default().push(b.b);
-        adj.entry(b.b).or_default().push(b.a);
-    }
-
-    let mut visited = HashSet::new();
-    let mut frags = Vec::new();
-    for a in &page.atoms {
-        if visited.contains(&a.id) {
-            continue;
-        }
-        let mut q = VecDeque::new();
-        let mut comp = Vec::new();
-        visited.insert(a.id);
-        q.push_back(a.id);
-        while let Some(u) = q.pop_front() {
-            comp.push(u);
-            if let Some(nbs) = adj.get(&u) {
-                for &v in nbs {
-                    if visited.insert(v) {
-                        q.push_back(v);
-                    }
-                }
-            }
-        }
-        frags.push(comp);
-    }
-    frags
-}
-
-/// Find small chordless rings (size 3..=8) as ordered lists of atom IDs.
-pub fn find_small_rings(page: &Page) -> Vec<Vec<u64>> {
-    let mut adj: HashMap<u64, Vec<u64>> = HashMap::new();
-    for b in &page.bonds {
-        adj.entry(b.a).or_default().push(b.b);
-        adj.entry(b.b).or_default().push(b.a);
-    }
-
-    let mut unique_sets: Vec<HashSet<u64>> = Vec::new();
-    let mut rings: Vec<Vec<u64>> = Vec::new();
-
-    // For each bond (u, v), BFS shortest path from u to v without using direct edge (u, v)
-    for b in &page.bonds {
-        let start = b.a;
-        let goal = b.b;
-        let mut q = VecDeque::new();
-        let mut parent: HashMap<u64, u64> = HashMap::new();
-        let mut dist: HashMap<u64, usize> = HashMap::new();
-        q.push_back(start);
-        dist.insert(start, 0);
-
-        let mut found = false;
-        while let Some(u) = q.pop_front() {
-            let d = dist[&u];
-            if d >= 7 {
-                continue;
-            }
-            if let Some(nbs) = adj.get(&u) {
-                for &v in nbs {
-                    if (u == start && v == goal) || (u == goal && v == start) {
-                        continue;
-                    }
-                    if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(v) {
-                        e.insert(d + 1);
-                        parent.insert(v, u);
-                        if v == goal {
-                            found = true;
-                            break;
-                        }
-                        q.push_back(v);
-                    }
-                }
-            }
-            if found {
-                break;
-            }
-        }
-
-        if found {
-            let mut cycle = vec![goal];
-            let mut cur = goal;
-            while cur != start {
-                cur = parent[&cur];
-                cycle.push(cur);
-            }
-            if (3..=8).contains(&cycle.len()) {
-                let set: HashSet<u64> = cycle.iter().copied().collect();
-                if !unique_sets.contains(&set) {
-                    unique_sets.push(set);
-                    rings.push(cycle);
-                }
-            }
-        }
-    }
-    rings
+    let graph = Graph::new(page);
+    graph.components().into_iter().map(|c| c.into_iter().map(|i| graph.nodes[i].id).collect()).collect()
 }
 
 /// Detect whether a ring is drawn as aromatic: six atoms that all carry a ring double or aromatic
@@ -320,7 +246,8 @@ pub fn calculate_properties(page: &Page, selected_atoms: &HashSet<u64>) -> Molec
     let mut parachor = 0.0f64;
     let mut bp_sum = 0.0f64;
 
-    for a in &page.atoms {
+    let graph = Graph::new(page);
+    for (a, node) in page.atoms.iter().zip(&graph.nodes) {
         if !atom_ids.contains(&a.id) {
             continue;
         }
@@ -330,7 +257,7 @@ pub fn calculate_properties(page: &Page, selected_atoms: &HashSet<u64>) -> Molec
             heavy_count += 1;
         }
 
-        let ih = implicit_hydrogens(page, a) as usize;
+        let ih = node.hydrogens as usize;
         if ih > 0 {
             *counts.entry("H".to_string()).or_insert(0) += ih;
             total_atoms += ih;
@@ -345,7 +272,7 @@ pub fn calculate_properties(page: &Page, selected_atoms: &HashSet<u64>) -> Molec
     }
 
     // Ring & multiple bond corrections
-    let rings = find_small_rings(page);
+    let rings = find_rings(page);
     let sel_rings: Vec<&Vec<u64>> = rings
         .iter()
         .filter(|r| r.iter().all(|id| atom_ids.contains(id)))
@@ -425,12 +352,17 @@ pub fn calculate_properties(page: &Page, selected_atoms: &HashSet<u64>) -> Molec
         }
     }
 
+    let mut labelled = Vec::new();
     // Labelled atoms contribute the mass of their isotope instead of the natural average
     for a in page.atoms.iter().filter(|a| atom_ids.contains(&a.id)) {
         let (Some(iso), Some(el)) = (a.isotope, lookup_element(&a.element)) else {
             continue;
         };
         let exact = isotope_mass(el.symbol, iso).unwrap_or(iso as f64);
+        labelled.push((iso, exact));
+        if let Some(n) = counts.get_mut(&a.element) {
+            *n -= 1;
+        }
         mono += exact - el.monoisotopic_mass;
         nom = nom.saturating_add(iso as u64).saturating_sub(el.nominal_mass as u64);
         *element_mass.entry(el.symbol).or_insert(0.0) += exact - el.atomic_weight;
@@ -462,10 +394,13 @@ pub fn calculate_properties(page: &Page, selected_atoms: &HashSet<u64>) -> Molec
     props.composition = composition;
     props.monoisotopic_mass = mono;
     props.nominal_mass = nom;
-    props.m_plus = calc_ion_mz(mono, true, 1);
-    props.m_minus = calc_ion_mz(mono, false, 1);
-    props.m_plus_h = calc_ion_mz(mono + HYDROGEN_MONO_MASS_DA, true, 1);
-    props.m_minus_h = calc_ion_mz((mono - HYDROGEN_MONO_MASS_DA).max(0.0), false, 1);
+    props.charge = page.atoms.iter().filter(|a| atom_ids.contains(&a.id)).map(|a| i32::from(a.charge)).sum();
+    props.ions = ions(mono, props.charge);
+    props.pattern = isotope_pattern(&counts, &labelled).map(|mut peaks| {
+        let z = if props.charge == 0 { 1 } else { props.charge };
+        peaks.iter_mut().for_each(|p| p.mass = mass_to_charge(p.mass, z));
+        peaks
+    });
     props.molar_refractivity = mr;
     props.molar_volume = mv;
     props.parachor = parachor;
@@ -617,7 +552,7 @@ pub fn clean_structure(page: &mut Page, target_bond_len: f32, selected: &HashSet
         }
     }
 
-    let rings = find_small_rings(page);
+    let rings = find_rings(page);
     let idx_map: HashMap<u64, usize> = page
         .atoms
         .iter()
@@ -792,7 +727,7 @@ pub fn optimize_3d(page: &mut Page, target_bond_len: f32, selected: &HashSet<u64
         selected.clone()
     };
 
-    let rings = find_small_rings(page);
+    let rings = find_rings(page);
     let aromatic_atoms: HashSet<u64> = rings
         .iter()
         .filter(|r| is_ring_aromatic(page, r))
@@ -1012,6 +947,7 @@ pub fn rotate_3d(page: &mut Page, selected: &HashSet<u64>, yaw: f32, pitch: f32)
 
 /// Add explicit hydrogens to all atoms (or selected atoms).
 pub fn add_explicit_hydrogens(page: &mut Page, bond_len: f32, selected: &HashSet<u64>) -> usize {
+    let drawn = crate::stereo::snapshot(page);
     let targets: Vec<(u64, u8)> = page
         .atoms
         .iter()
@@ -1038,6 +974,7 @@ pub fn add_explicit_hydrogens(page: &mut Page, bond_len: f32, selected: &HashSet
     for (aid, _) in targets {
         declare_hydrogens(page, aid, 0);
     }
+    crate::stereo::restore(page, &drawn);
     added
 }
 
@@ -1055,6 +992,7 @@ fn declare_hydrogens(page: &mut Page, atom_id: u64, count: u8) {
 
 /// Remove explicit non-charged, non-isotopic, non-stereo hydrogen atoms attached to heavy atoms.
 pub fn remove_explicit_hydrogens(page: &mut Page, selected: &HashSet<u64>) -> usize {
+    let drawn = crate::stereo::snapshot(page);
     let mut to_remove = Vec::new();
     let mut expected: BTreeMap<u64, u8> = BTreeMap::new();
     for a in &page.atoms {
@@ -1082,6 +1020,7 @@ pub fn remove_explicit_hydrogens(page: &mut Page, selected: &HashSet<u64>) -> us
     for (id, count) in expected {
         declare_hydrogens(page, id, count);
     }
+    crate::stereo::restore(page, &drawn);
     to_remove.len()
 }
 
@@ -1192,82 +1131,6 @@ pub fn clear_numbering(page: &mut Page) {
     }
 }
 
-/// Outcome of a stereodescriptor pass.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StereoSummary {
-    pub assigned: usize,
-    /// Drawn stereocentres left without a descriptor because their priorities could not be ranked.
-    pub undetermined: usize,
-}
-
-/// Experimental R/S descriptors for tetrahedral centres drawn with a wedge or hash bond.
-///
-/// Priorities compare only the atomic number of the direct neighbours. When two neighbours tie,
-/// the centre gets no descriptor, because ranking them needs the full CIP rules.
-pub fn generate_stereo_descriptors(page: &mut Page) -> StereoSummary {
-    let mut summary = StereoSummary::default();
-    let descriptors: Vec<Option<String>> = page
-        .atoms
-        .iter()
-        .map(|atom| {
-            let nbs = page.neighbors(atom.id);
-            let mut ligands: Vec<(u8, [f32; 3])> = Vec::new();
-            let mut has_stereo = false;
-            for (nb_id, bond) in &nbs {
-                if bond.order != BondOrder::Single {
-                    return None;
-                }
-                let nb = page.find_atom(*nb_id)?;
-                let (dx, dy) = (nb.x - atom.x, atom.y - nb.y); // screen Y points down
-                let len = dx.hypot(dy).max(1e-3);
-                // A wedge describes the atom at its narrow end only
-                let z = match bond.stereo {
-                    BondStereo::UpWedge if bond.a == atom.id => 0.6,
-                    BondStereo::DownHash if bond.a == atom.id => -0.6,
-                    _ => 0.0,
-                };
-                has_stereo |= z != 0.0;
-                ligands.push((lookup_element(&nb.element)?.z, [dx / len, dy / len, z]));
-            }
-            if !has_stereo {
-                return None;
-            }
-            match (ligands.len(), implicit_hydrogens(page, atom)) {
-                (4, 0) => {}
-                (3, 1) => {
-                    let opposite = |k: usize| -ligands.iter().map(|l| l.1[k]).sum::<f32>();
-                    let h = [opposite(0), opposite(1), opposite(2)];
-                    ligands.push((1, h));
-                }
-                _ => return None,
-            }
-            ligands.sort_by_key(|l| std::cmp::Reverse(l.0));
-            if ligands.windows(2).any(|w| w[0].0 == w[1].0) {
-                summary.undetermined += 1;
-                return None;
-            }
-            let from_lowest = |i: usize| {
-                let (p, d) = (ligands[i].1, ligands[3].1);
-                [p[0] - d[0], p[1] - d[1], p[2] - d[2]]
-            };
-            let (a, b, c) = (from_lowest(0), from_lowest(1), from_lowest(2));
-            let volume = a[0] * (b[1] * c[2] - b[2] * c[1])
-                + a[1] * (b[2] * c[0] - b[0] * c[2])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]);
-            if volume.abs() < 1e-3 {
-                summary.undetermined += 1;
-                return None;
-            }
-            summary.assigned += 1;
-            Some(if volume < 0.0 { "(R)".into() } else { "(S)".into() })
-        })
-        .collect();
-    for (atom, descriptor) in page.atoms.iter_mut().zip(descriptors) {
-        atom.stereo_descriptor = descriptor;
-    }
-    summary
-}
-
 /// Flip selected atoms (or all atoms) horizontally or vertically around their centroid.
 pub fn flip_atoms(page: &mut Page, selected: &HashSet<u64>, horizontal: bool) {
     let scope: Vec<usize> = page
@@ -1288,6 +1151,16 @@ pub fn flip_atoms(page: &mut Page, selected: &HashSet<u64>, horizontal: bool) {
         } else {
             page.atoms[i].y = 2.0 * cy - page.atoms[i].y;
         }
+    }
+    let turned: HashSet<u64> = scope.iter().map(|&i| page.atoms[i].id).collect();
+    turn_wedges_over(page, &turned);
+}
+
+/// Swap wedges and hashes at the given atoms, so that mirroring their coordinates turns the
+/// molecule over instead of making its enantiomer.
+fn turn_wedges_over(page: &mut Page, atoms: &HashSet<u64>) {
+    for b in page.bonds.iter_mut().filter(|b| atoms.contains(&b.a)) {
+        b.stereo = b.stereo.turned_over();
     }
 }
 
@@ -1324,7 +1197,7 @@ pub fn align_bond_axis(page: &mut Page, bond_id: u64, vertical: bool) {
     }
 }
 
-/// Flip the smaller substituent across a bond axis ("Flip on Bond").
+/// Turn the molecule over around a bond ("Flip on Bond"). Its configuration does not change.
 pub fn flip_on_bond(page: &mut Page, bond_id: u64) {
     let Some(bond) = page.find_bond(bond_id).cloned() else {
         return;
@@ -1342,6 +1215,7 @@ pub fn flip_on_bond(page: &mut Page, bond_id: u64) {
         .into_iter()
         .find(|f| f.contains(&bond.a))
         .unwrap_or_default();
+    turn_wedges_over(page, &frag.iter().copied().collect());
     for aid in frag {
         if let Some(a) = page.find_atom_mut(aid) {
             let t = ((a.x - x1) * dx + (a.y - y1) * dy) / len2;

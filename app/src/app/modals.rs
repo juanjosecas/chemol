@@ -5,6 +5,7 @@ use super::*;
 impl MolSketchApp {
     pub(super) fn draw_modals(&mut self, ctx: &Context) {
         self.draw_recovery_prompt(ctx);
+        self.draw_validation(ctx);
         let theme = self.theme_palette();
 
         // 0. Interface Theme & Palettes Modal
@@ -614,13 +615,11 @@ impl MolSketchApp {
                             self.push_undo();
                             let bl = self.doc.style.bond_length_px();
                             match import_smiles(self.doc.page_mut(), &self.smiles_input, 410.0, 275.0, bl) {
-                                Ok(ids) => {
-                                    self.selected_atoms = ids.into_iter().collect();
+                                Ok(read) => {
+                                    self.selected_atoms = read.ids.into_iter().collect();
                                     self.smiles_error = None;
                                     self.status_msg = "Imported structure from SMILES".into();
-                                    if smiles_has_stereo(&self.smiles_input) {
-                                        self.import_notice = Some(SMILES_STEREO_NOTICE.into());
-                                    }
+                                    self.import_notice = lost_stereo_notice(read.lost_stereo);
                                     close_now = true;
                                 }
                                 Err(e) => {
@@ -635,13 +634,11 @@ impl MolSketchApp {
                             *self.doc.page_mut() = Page::new(name);
                             let bl = self.doc.style.bond_length_px();
                             match import_smiles(self.doc.page_mut(), &self.smiles_input, 410.0, 275.0, bl) {
-                                Ok(ids) => {
-                                    self.selected_atoms = ids.into_iter().collect();
+                                Ok(read) => {
+                                    self.selected_atoms = read.ids.into_iter().collect();
                                     self.smiles_error = None;
                                     self.status_msg = "Replaced page from SMILES".into();
-                                    if smiles_has_stereo(&self.smiles_input) {
-                                        self.import_notice = Some(SMILES_STEREO_NOTICE.into());
-                                    }
+                                    self.import_notice = lost_stereo_notice(read.lost_stereo);
                                     close_now = true;
                                 }
                                 Err(e) => {
@@ -652,8 +649,7 @@ impl MolSketchApp {
                         }
                         if ui.button("Generate from Current").clicked() {
                             self.smiles_input = export_smiles(self.doc.page(), &self.selected_atoms);
-                            self.smiles_error = has_stereochemistry(self.doc.page())
-                                .then(|| "The SMILES does not include the stereochemistry drawn on the page.".into());
+                            self.smiles_error = None;
                         }
                     });
                 });

@@ -249,6 +249,10 @@ pub static ELEMENTS: &[ElementInfo] = &[
     ElementInfo { z: 118, symbol: "Og", name: "Oganesson", atomic_weight: 294.0, monoisotopic_mass: 294.21392, nominal_mass: 294, valences: &[0], electronegativity: 0.0, atomic_radius: 1.57, period: 7, group: 18, category: Cat::NobleGas, cpk_color: METAL_STEEL },
 ];
 
+pub fn lookup_by_z(z: u8) -> Option<&'static ElementInfo> {
+    ELEMENTS.iter().find(|e| e.z == z)
+}
+
 pub fn lookup_element(symbol: &str) -> Option<&'static ElementInfo> {
     ELEMENTS.iter().find(|e| e.symbol.eq_ignore_ascii_case(symbol))
 }

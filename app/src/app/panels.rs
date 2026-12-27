@@ -166,11 +166,7 @@ impl MolSketchApp {
 
                     // Chemistry intelligence buttons (crisp modern icon + label pills)
                     if icon_label_button(ui, ToolIcon::Clean, "Clean", false, "Clean Structure Geometry (F9)", &theme) {
-                        self.push_undo();
-                        let bl = self.doc.style.bond_length_px();
-                        let sel = self.selected_atoms.clone();
-                        clean_structure(self.doc.page_mut(), bl, &sel);
-                        self.status_msg = "Cleaned structure geometry".into();
+                        self.clean();
                     }
                     if icon_label_button(ui, ToolIcon::Optimize3D, "3D Opt", false, "3D Structure Optimization (Ctrl+Shift+3)", &theme) {
                         self.push_undo();
@@ -700,8 +696,7 @@ impl MolSketchApp {
 
         // Collapsible Live Molecular Properties Inspector Panel
         if self.show_props_panel {
-            let props = calculate_properties(self.doc.page(), &self.selected_atoms);
-            let smi = export_smiles(self.doc.page(), &self.selected_atoms);
+            let Derived { properties: props, smiles: smi, .. } = self.derived().clone();
 
             egui::SidePanel::right("properties_inspector")
                 .resizable(true)
@@ -781,14 +776,14 @@ impl MolSketchApp {
 
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("Mass Spectrometry").strong().size(11.5).color(theme.heading));
-                        prop_grid(ui, "mass_grid", &[
+                        let mut rows = vec![
                             ("Monoisotopic Mass", format!("{:.6} Da", props.monoisotopic_mass)),
                             ("Nominal Mass", format!("{} Da", props.nominal_mass)),
-                            ("M+", format!("{:.6} Da", props.m_plus)),
-                            ("M-", format!("{:.6} Da", props.m_minus)),
-                            ("[M+H]+", format!("{:.6} Da", props.m_plus_h)),
-                            ("[M-H]-", format!("{:.6} Da", props.m_minus_h)),
-                        ], &theme);
+                        ];
+                        rows.extend(props.ions.iter().map(|(name, mz)| (*name, format!("m/z {mz:.5}"))));
+                        prop_grid(ui, "mass_grid", &rows, &theme);
+                        ui.add_space(6.0);
+                        isotope_chart(ui, &props, &theme);
 
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("Physicochemical (Est.)").strong().size(11.5).color(theme.heading));
@@ -820,7 +815,7 @@ impl MolSketchApp {
                                     .clicked()
                                 {
                                     ctx.copy_text(smi.clone());
-                                    self.status_msg = format!("Copied SMILES to clipboard{}", self.smiles_stereo_note());
+                                    self.status_msg = "Copied SMILES to clipboard".into();
                                 }
                             });
                         });
@@ -838,7 +833,7 @@ impl MolSketchApp {
 
     pub(super) fn draw_bottom_bars(&mut self, ctx: &Context) {
         let theme = self.theme_palette();
-        let props = calculate_properties(self.doc.page(), &self.selected_atoms);
+        let props = self.derived().properties.clone();
 
         // Status Bar + Instant Help Bar + Page Tabs
         TopBottomPanel::bottom("bottom_status_and_pages")

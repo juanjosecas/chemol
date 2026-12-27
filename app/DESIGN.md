@@ -22,11 +22,13 @@ Principles 1 and 2 are goals that the current version does not fully meet; the r
 | ¹H mass | `1.007825 Da` | Standard isotopic mass, rounded |
 | Formula order | C, H, then alphabetical; all alphabetical without C | Hill system |
 | Composition | `100 × element mass / formula weight` | Definition |
-| Positive ions | `m/z = M/z − mₑ` | Loss of one electron per charge |
-| Negative ions | `m/z = M/z + mₑ` | Gain of one electron per charge |
-| `[M+H]⁺`, `[M−H]⁻` | Add or remove ¹H, then apply the electron correction | Definition |
+| Ions | `m/z = (M − z·mₑ) / abs(z)`, with `z` signed | One electron lost or gained per charge |
+| `[M+H]⁺`, `[M+NH₄]⁺`, `[M+Na]⁺`, `[M+K]⁺`, `[M−H]⁻` | Add or remove the most abundant isotopes, then apply the electron correction | Definition |
+| Isotope pattern | Convolution of the natural abundances of each element, grouped by mass number; peaks from 0.1% | NIST abundances (`isotopes.rs`) |
 
 Isotope labels replace the element's mass with the isotopic mass from NIST (`isotopes.rs`), in both the exact mass and the formula weight. A mass number missing from that table falls back to the integer.
+
+A structure with a net charge is taken as the ion itself: only its own *m/z* is given, without adducts. The isotope pattern has unit resolution, so peaks of the same mass number are merged at their mean mass. Elements without a natural isotopic composition have no pattern.
 
 ## 3. Valence and hydrogens
 
@@ -44,18 +46,49 @@ Isotope labels replace the element's mass with the isotopic mass from NIST (`iso
 
 | Operation | Method |
 |---|---|
-| Ring detection | Shortest cycle through each bond, 3 to 8 members |
-| Aromatic rings | Six atoms that all carry a ring double or aromatic bond; five atoms where the only one without it is N, O, S or Se |
-| 2D clean | Iterative relaxation of bond lengths, ring shape, angles and overlaps; keeps the centroid |
+| Rings | Smallest set of smallest rings, of any size (Horton candidates reduced over GF(2), `graph.rs`) |
+| Aromatic circles and the aromatic/Kekulé toggle | Six atoms that all carry a ring double or aromatic bond; five atoms where the only one without it is N, O, S or Se |
+| 2D layout and clean | See "Layout" below. A selection of part of a molecule is only relaxed |
 | 3D optimization | Geometric relaxation. It is not a force field and gives no energies |
 | Tautomers | Single keto–enol or amide–imidic switch |
-| R/S descriptors | Experimental. Ranks direct neighbours by atomic number; when two tie, no descriptor is given. Full CIP is planned |
+| R/S and E/Z | See "Stereochemistry" below |
 | XYZ import | Bonds inferred from interatomic distances and covalent radii |
+
+### Aromaticity
+
+Two models are used on purpose:
+
+- **Display** (circles, aromatic/Kekulé toggle): the strict rule in the table above.
+- **SMILES, canonical order and CIP**: a ring, or a fusion of up to six rings, is aromatic when all its atoms can take part and their π electrons add up to 4n + 2. A ring double bond gives one electron per atom; N, O, S and Se with only single bonds give two; a carbon doubly bonded to an electronegative atom outside the ring gives none. The result does not depend on the Kekulé form that was drawn.
+
+### Stereochemistry
+
+- A wedge or hash bond describes the atom at its narrow end only. Tetrahedral centres are C, Si, Ge, B⁻, N⁺, P, As, S and Se, with a lone pair counted where there is one. Neutral nitrogen counts only when rings prevent it from inverting.
+- A double bond is E or Z as drawn, except in rings of fewer than eight atoms. Crossed lines, or a wavy bond next to it, mean that it is not known.
+- R/S and E/Z follow the hierarchical digraph of IUPAC 2013 (P-92) with rules 1a, 1b and 2. In aromatic systems, duplicate atoms take the mean atomic number over the possible partners. Double bonds to four-coordinate P and S count as single ones.
+- **Limits:** rules 3 to 5 are missing. Centres that differ only in the configuration of their branches (including pseudoasymmetric r/s) get no descriptor. Allenes, atropisomers and coordination geometries are not supported.
+- Flips turn the molecule over, swapping wedges and hashes, so they never produce the enantiomer. Adding or removing hydrogens also keeps the configuration.
+- 3D rotation moves the atoms but not the wedges, so stereochemistry must not be read from a rotated view.
+
+### SMILES
+
+- Output is canonical for CheMol: the same molecule always gives the same string, whatever the drawing order or Kekulé form. It is not the canonical string of other programs.
+- Tetrahedral (`@`, `@@`, `@TH`) and double-bond (`/`, `\`) marks are read and written. Marks that symmetry makes meaningless are dropped. Allene, square planar, bipyramidal and octahedral classes are skipped with a warning.
+- Drawn hydrogen atoms are written as hydrogen counts.
+- If the layout cannot show a stereo element, the double bond is drawn as undefined or the wedge is left out, and the application says how many were lost.
+
+### Layout
+
+Ring systems are built from regular polygons. Bridged systems and macrocycles are relaxed from several starting points and the least strained drawing is kept. Chains grow at 120° and honour E/Z. Overlaps are removed by flipping branches first, then by bending or changing bond lengths. Clean keeps the center and the approximate orientation, and redraws wedges, so a wedge that defines no configuration disappears.
+
+### Structure check
+
+*Calculate > Check Structure* lists valence errors, unusual charges, stereocentres and double bonds without configuration, wedges without effect, overlapping atoms and crossing bonds. Atoms next to a wavy bond and crossed double bonds count as deliberately undefined.
 
 ### File formats
 
 - MOL and SDF are V2000 only, up to 999 atoms and bonds, and are written in Kekulé form.
-- SMILES does not carry stereochemistry yet, in either direction. The application warns about it.
+- MOL bond stereo 3 is an undefined ("either") double bond.
 - `data_loss.rs` lists what each format would drop. Saving with losses asks first and leaves the document marked as unsaved.
 - Files are written to a temporary file and then renamed (`storage.rs`).
 - Unsaved work is copied every 20 seconds to the `recovery` folder next to the preferences (`recovery.rs`) and offered after an unexpected exit. A normal exit deletes the copy.
@@ -86,7 +119,7 @@ The canvas uses 3 px per pt at 100% zoom, for lines and text alike.
 | Bold bond width | 2.2 pt; wedge end is 1.5 times wider | Wedges stay distinct from plain bonds |
 | Atom labels | 10 pt Arial | Common in journal guidelines |
 | Arrow and bracket text | 85% of the label size | Subordinate to the structures |
-| Atom numbers, map numbers and R/S | 60% of the label size | Readable without competing with labels |
+| Atom numbers, map numbers, R/S and E/Z | 60% of the label size | Readable without competing with labels |
 | Grid | 23 px | Half a bond length |
 | Zoom | 10% to 1400% | From full page to single-bond detail |
 

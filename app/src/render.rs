@@ -4,10 +4,11 @@ use std::sync::LazyLock;
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
 use crate::chemistry::{
-    find_small_rings, implicit_hydrogens, is_overvalent, is_ring_aromatic, to_subscript,
+    implicit_hydrogens, is_overvalent, is_ring_aromatic, to_subscript,
     to_superscript,
 };
 use crate::elements::lookup_element;
+use crate::graph::find_rings;
 use crate::model::{
     ArrowKind, Atom, Bond, BondOrder, BondStereo, CarbonLabelMode, ColorScheme, DoubleBondAlign,
     DrawKind, DrawObject, HydrogenPos, ImplicitHMode, Page, RadicalKind, StructureStyle,
@@ -344,7 +345,7 @@ fn render_structures(
     colors: &CanvasColors,
 ) {
     // 5. Find rings for double-bond inward alignment and aromatic circles
-    let rings = find_small_rings(page);
+    let rings = find_rings(page);
     let ring_centers: Vec<(Vec<u64>, Pos2)> = rings
         .iter()
         .filter_map(|r| {
@@ -456,6 +457,21 @@ fn render_structures(
             if has_3d_depth { Some(avg_z) } else { None },
             colors,
         );
+        if let Some(text) = bond.stereo_descriptor.as_ref().filter(|_| style.show_stereo_descriptors) {
+            let (p, q) = (vt.world_to_screen(a1.x, a1.y), vt.world_to_screen(a2.x, a2.y));
+            let d = (q - p).normalized();
+            // On the outer side of a ring, otherwise above the bond
+            let mut away = Vec2::new(d.y, -d.x);
+            let center = ring_centers.iter().find(|(r, _)| r.contains(&bond.a) && r.contains(&bond.b));
+            let inwards = center.map_or(away.y, |(_, c)| away.dot(vt.world_to_screen(c.x, c.y) - p));
+            if inwards > 0.0 {
+                away = -away;
+            }
+            let size = (style.font_size_px() * BADGE_SCALE * vt.zoom).max(5.0);
+            let at = p + (q - p) * 0.5 + away * (style.double_bond_spacing_px() * vt.zoom + size * 0.7);
+            let mono = style.atom_font.is_monospace();
+            draw_text(surface, at, Align2::CENTER_CENTER, text, size, mono, colors.stereo_desc);
+        }
     }
 
     // 7. Depth-sorted Atoms
@@ -602,6 +618,12 @@ fn draw_bond(
             let tip = v2;
             line(tip, tip - dir * head + norm * (head * 0.45));
             line(tip, tip - dir * head - norm * (head * 0.45));
+        }
+        BondOrder::Double if bond.stereo == BondStereo::UndefinedWavy => {
+            // Crossed lines: E or Z is not known
+            let half = norm * (style.double_bond_spacing_px() * vt.zoom * 0.6);
+            line(p1 + half, p2 - half);
+            line(p1 - half, p2 + half);
         }
         BondOrder::Double => {
             let sep = style.double_bond_spacing_px() * vt.zoom;

@@ -1,22 +1,29 @@
 mod app;
 mod aromaticity;
+mod canon;
 mod chemistry;
 #[cfg(test)]
 mod chemistry_tests;
+#[cfg(test)]
+mod structure_tests;
 mod data_loss;
 mod elements;
 mod export;
 mod formats;
+mod graph;
 mod isotopes;
+mod layout;
 mod model;
 mod recovery;
 mod render;
 mod scene;
 mod selection;
+mod stereo;
 mod storage;
 mod templates;
 mod theme;
 mod ui;
+mod validate;
 
 use std::path::PathBuf;
 

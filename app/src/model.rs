@@ -246,6 +246,20 @@ pub struct Bond {
     pub stereo: BondStereo,
     pub align: DoubleBondAlign,
     pub color_override: Option<[u8; 3]>,
+    /// E or Z, shown next to the bond.
+    #[serde(default)]
+    pub stereo_descriptor: Option<String>,
+}
+
+impl BondStereo {
+    /// The same mark after turning the drawing over.
+    pub fn turned_over(self) -> Self {
+        match self {
+            Self::UpWedge => Self::DownHash,
+            Self::DownHash => Self::UpWedge,
+            other => other,
+        }
+    }
 }
 
 impl Bond {
@@ -258,6 +272,7 @@ impl Bond {
             stereo: BondStereo::None,
             align: DoubleBondAlign::Auto,
             color_override: None,
+            stereo_descriptor: None,
         }
     }
 }
@@ -1071,6 +1086,22 @@ pub struct Document {
     pub pages: Vec<Page>,
     pub active_page: usize,
     pub style: StructureStyle,
+}
+
+impl Page {
+    /// Changes whenever the atoms or bonds do.
+    pub fn structure_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for a in &self.atoms {
+            (a.id, &a.element, &a.custom_label, a.x.to_bits(), a.y.to_bits(), a.charge, a.isotope).hash(&mut h);
+            (a.explicit_valence, a.explicit_h, a.map_number, a.radical as u8).hash(&mut h);
+        }
+        for b in &self.bonds {
+            (b.id, b.a, b.b, b.order as u8, b.stereo as u8).hash(&mut h);
+        }
+        h.finish()
+    }
 }
 
 impl Document {

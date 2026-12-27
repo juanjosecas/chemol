@@ -89,9 +89,6 @@ impl MolSketchApp {
             export_smiles(&part, &HashSet::new())
         };
         self.status_msg = "Copied selection".into();
-        if has_stereochemistry(&part) {
-            self.status_msg.push_str(" (the SMILES for other programs has no stereochemistry)");
-        }
         ctx.copy_text(text.clone());
         self.copied = Some((part, text));
         self.paste_count = 0;
@@ -138,27 +135,101 @@ impl MolSketchApp {
         let mut part = Page::new("");
         let is_molfile = text.contains("M  END");
         let result = if is_molfile {
-            import_mol_v2000(&mut part, text, at.x, at.y, bond)
+            import_mol_v2000(&mut part, text, at.x, at.y, bond).map(|ids| SmilesImport { ids, lost_stereo: 0 })
         } else if text.trim().lines().count() == 1 {
             import_smiles(&mut part, text.trim(), at.x, at.y, bond)
         } else {
             Err("it is neither a SMILES nor a Molfile".into())
         };
         match result {
-            Ok(ids) if !ids.is_empty() => {
+            Ok(read) if !read.ids.is_empty() => {
                 self.push_undo();
                 let added = selection::insert(self.doc.page_mut(), &part, Vec2::ZERO);
                 self.select(added);
                 self.use_select_tool();
                 let kind = if is_molfile { "Molfile" } else { "SMILES" };
-                self.status_msg = format!("Pasted {kind}: {} atoms", ids.len());
-                if !is_molfile && smiles_has_stereo(text.trim()) {
-                    self.import_notice = Some(SMILES_STEREO_NOTICE.into());
-                }
+                self.status_msg = format!("Pasted {kind}: {} atoms", read.ids.len());
+                self.import_notice = lost_stereo_notice(read.lost_stereo);
             }
             Ok(_) => self.status_msg = "The clipboard has no atoms".into(),
             Err(e) => self.status_msg = format!("Cannot paste the clipboard text: {e}"),
         }
+    }
+
+    /// Properties and SMILES of the selection, or of the page if nothing is selected.
+    pub(super) fn derived(&mut self) -> &mut Derived {
+        let key = self.doc.page().structure_key();
+        if !self.derived.as_ref().is_some_and(|d| d.key == key && d.selection == self.selected_atoms) {
+            self.derived = None;
+        }
+        let (doc, selection) = (&self.doc, &self.selected_atoms);
+        self.derived.get_or_insert_with(|| Derived {
+            key,
+            selection: selection.clone(),
+            properties: calculate_properties(doc.page(), selection),
+            smiles: export_smiles(doc.page(), selection),
+            issues: None,
+        })
+    }
+
+    /// Keep R/S and E/Z in step with the drawing while they are shown.
+    pub(super) fn refresh_descriptors(&mut self) {
+        if !self.doc.style.show_stereo_descriptors {
+            self.labelled_pages.clear();
+            return;
+        }
+        self.labelled_pages.resize(self.doc.pages.len(), 0);
+        for (page, seen) in self.doc.pages.iter_mut().zip(&mut self.labelled_pages) {
+            let key = page.structure_key();
+            if *seen != key {
+                crate::stereo::label_page(page);
+                *seen = key;
+            }
+        }
+    }
+
+    pub(super) fn draw_validation(&mut self, ctx: &Context) {
+        if !self.validation_open {
+            return;
+        }
+        if self.derived().issues.is_none() {
+            let found = check(self.doc.page());
+            self.derived().issues = Some(found);
+        }
+        let issues = self.derived().issues.clone().unwrap_or_default();
+        let theme = self.theme_palette();
+        let mut open = true;
+        if let Some(i) = validation_window(ctx, &mut open, &issues, &theme) {
+            self.go_to(&issues[i]);
+        }
+        self.validation_open = open;
+    }
+
+    /// Select what a problem is about and bring it to the middle of the canvas.
+    pub(super) fn go_to(&mut self, issue: &Issue) {
+        self.selected_objects.clear();
+        self.selected_atoms = issue.atoms.iter().copied().collect();
+        self.selected_bonds = issue.bonds.iter().copied().collect();
+        self.use_select_tool();
+        let at: Vec<Vec2> =
+            issue.atoms.iter().filter_map(|id| self.doc.page().find_atom(*id)).map(|a| Vec2::new(a.x, a.y)).collect();
+        if !at.is_empty() {
+            let middle = at.iter().fold(Vec2::ZERO, |sum, p| sum + *p) / at.len() as f32;
+            self.pan += (self.canvas_center.to_vec2() - middle) * self.zoom;
+        }
+        self.status_msg = issue.message.clone();
+    }
+
+    pub(super) fn clean(&mut self) {
+        self.push_undo();
+        let bond = self.doc.style.bond_length_px();
+        let selected = self.selected_atoms.clone();
+        let missing = crate::stereo::clean(self.doc.page_mut(), bond, &selected);
+        self.status_msg = if missing == 0 {
+            "Cleaned structure geometry (F9)".into()
+        } else {
+            format!("Cleaned structure. {missing} stereo element(s) could not be drawn: check them")
+        };
     }
 
     /// Put a picture of the selection, or of the page if nothing is selected, on the clipboard.
@@ -344,11 +415,7 @@ impl MolSketchApp {
             } else if i.key_pressed(Key::F7) {
                 self.periodic_table_open = !self.periodic_table_open;
             } else if i.key_pressed(Key::F9) {
-                self.push_undo();
-                let bl = self.doc.style.bond_length_px();
-                let sel = self.selected_atoms.clone();
-                clean_structure(self.doc.page_mut(), bl, &sel);
-                self.status_msg = "Cleaned structure geometry (F9)".into();
+                self.clean();
             } else if ctrl && shift && i.key_pressed(Key::Num3) {
                 self.push_undo();
                 let bl = self.doc.style.bond_length_px();
