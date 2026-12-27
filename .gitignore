@@ -1,0 +1,24 @@
+# Rust build artifacts
+/app/target/
+**/target/
+**/*.rs.bk
+
+# Craft Anything workflow & session artifacts
+/agent-session.jsonl
+/build-activity.log
+/craft.json
+/feed.json
+/usage.json
+/inbox/
+/checks/
+/capture/
+/pinned/
+/investigation.cany/
+/reference/
+/app/shots/
+
+# Local preferences / OS files
+chemol_prefs.json
+molsketch_prefs.json
+.DS_Store
+Thumbs.db

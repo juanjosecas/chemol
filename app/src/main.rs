@@ -1,0 +1,102 @@
+mod app;
+mod chemistry;
+mod elements;
+mod formats;
+mod model;
+mod render;
+mod templates;
+mod theme;
+
+use std::path::PathBuf;
+
+use app::MolSketchApp;
+use theme::UiThemeConfig;
+
+struct LaunchArgs {
+    screenshot_path: Option<PathBuf>,
+    theme_override: Option<UiThemeConfig>,
+    open_theme_picker: bool,
+    open_style_settings: bool,
+}
+
+fn parse_launch_args() -> LaunchArgs {
+    let mut screenshot_path = None;
+    let mut theme_override = None;
+    let mut open_theme_picker = false;
+    let mut open_style_settings = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--screenshot" {
+            screenshot_path = args.next().map(PathBuf::from);
+        } else if let Some(rest) = arg.strip_prefix("--screenshot=") {
+            screenshot_path = Some(PathBuf::from(rest));
+        } else if arg == "--theme" {
+            if let Some(val) = args.next() {
+                theme_override = UiThemeConfig::from_cli_name(&val);
+            }
+        } else if let Some(rest) = arg.strip_prefix("--theme=") {
+            theme_override = UiThemeConfig::from_cli_name(rest);
+        } else if arg == "--open-theme-picker" {
+            open_theme_picker = true;
+        } else if arg == "--open-style-settings" {
+            open_style_settings = true;
+        }
+    }
+    LaunchArgs {
+        screenshot_path,
+        theme_override,
+        open_theme_picker,
+        open_style_settings,
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let launch = parse_launch_args();
+    let is_screenshot = launch.screenshot_path.is_some();
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("CheMol — Chemical Structure Editor")
+        .with_inner_size([1240.0, 780.0])
+        .with_min_inner_size([900.0, 600.0]);
+
+    if is_screenshot {
+        viewport = viewport.with_active(false);
+        #[cfg(target_os = "windows")]
+        {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    #[cfg(target_os = "macos")]
+    if is_screenshot {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_activate_ignoring_other_apps(false);
+        }));
+    }
+
+    let screenshot_path = launch.screenshot_path;
+    let theme_override = launch.theme_override;
+    let open_theme_picker = launch.open_theme_picker;
+    let open_style_settings = launch.open_style_settings;
+
+    eframe::run_native(
+        "CheMol",
+        options,
+        Box::new(move |cc| {
+            Ok(Box::new(MolSketchApp::new(
+                cc,
+                screenshot_path,
+                theme_override,
+                open_theme_picker,
+                open_style_settings,
+            )))
+        }),
+    )
+}
