@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use crate::aromaticity::set_aromaticity;
 use crate::chemistry::*;
 use crate::data_loss::{has_stereochemistry, lost_content, smiles_has_stereo, InterchangeFormat};
+use crate::export::export_svg;
 use crate::formats::*;
 use crate::model::*;
 use crate::storage::write_atomic;
@@ -317,7 +318,7 @@ fn stereochemistry_that_smiles_would_lose_is_detected() {
 fn svg_escapes_labels() {
     let mut page = read("CO");
     page.atoms[1].custom_label = Some("R<1>&\u{1}".into());
-    let svg = export_svg(&page, &StructureStyle::default());
+    let svg = export_svg(&page, &StructureStyle::default(), false).unwrap();
     assert!(svg.contains(">R&lt;1&gt;&amp;</text>"));
 }
 

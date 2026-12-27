@@ -14,6 +14,9 @@ It combines fast 2D skeletal drawing, reaction scheme tools, live molecular prop
   - Built-in template library: *Cycles*, *Chains*, *C-Groups*, *Miscellaneous*, *Amino Acids*, and *Protecting Groups* (free placement, atom attachment, and bond fusion).
   - Reaction arrows (forward, equilibrium, retrosynthetic, etc. with above/below conditions), `+` symbols, polymer brackets, and a dedicated **Draw** mode for vector shapes and annotations.
   - Multi-page documents with full Undo/Redo history.
+  - Cut, copy, paste and duplicate; paste SMILES or Molfiles from other programs; copy as image.
+  - Align and distribute molecules and objects.
+  - Recovery of unsaved work after an unexpected exit.
 - **Chemistry Engine**
   - Live **Calculated Properties** panel: molecular formula, exact mass, molecular weight, *m/z* ions (`M+`, `[M+H]+`, `M-`, `[M-H]-`), elemental composition %, ring count, and estimated physicochemical properties (Molar Refractivity, Molar Volume, Parachor, Index of Refraction, Surface Tension, Density, Polarizability, Boiling Point).
   - Valence validation and implicit hydrogen calculation (`Off`, `Hetero`, `Hetero & Terminal`, `All`).
@@ -24,7 +27,7 @@ It combines fast 2D skeletal drawing, reaction scheme tools, live molecular prop
 - **Scientific Format I/O**
   - **Project**: `.chemol.json` (plus backward-compatible `.molsketch.json` import).
   - **Chemistry**: SMILES (`.smi`), MDL MOL V2000 (`.mol`), multi-page SDF (`.sdf`), XYZ (`.xyz`, with automatic bond perception).
-  - **Graphics**: Vector `.svg` and raster `.png` (custom software rasterizer with configurable resolution scale).
+  - **Graphics**: Vector `.svg` and `.pdf`, and `.png` from 150 to 1200 dpi with optional transparent background. All of them match the canvas.
 
 ---
 
@@ -32,7 +35,7 @@ It combines fast 2D skeletal drawing, reaction scheme tools, live molecular prop
 
 ### Prerequisites
 
-- **Rust toolchain** (1.75+ recommended) installed via [rustup.rs](https://rustup.rs/).
+- **Rust toolchain** (1.89 or newer) installed via [rustup.rs](https://rustup.rs/).
 - On Linux, standard X11/Wayland development libraries required by `eframe`/`winit` (e.g., `libxcb`, `libxkbcommon`, `libwayland`, `libgl` / Mesa).
 
 ### Launch the Application
@@ -65,6 +68,9 @@ The compiled executable will be at:
 `chemol` also accepts launch flags useful for theming or automated visual inspection:
 
 ```bash
+# Open a file
+cargo run --release -- molecule.mol
+
 # Override the initial UI theme
 cargo run --release -- --theme "Nord"
 
@@ -114,17 +120,22 @@ See [AGENTS.md](AGENTS.md) for detailed architecture notes and development conve
     ├── DESIGN.md          # Design principles, chemical rules & drawing defaults
     └── src/
         ├── main.rs        # Entry point, CLI flag parsing, eframe viewport setup
-        ├── app.rs         # Main application state, UI layout, input & tests
+        ├── app.rs         # Main application state
+        ├── app/           # Commands, menus, panels, dialogs, canvas input & tests
         ├── model.rs       # Document, Page, Atom, Bond, Style & Preferences types
         ├── chemistry.rs   # Valence, properties, 2D clean, 3D opt, tautomers, stereo
         ├── aromaticity.rs # Kekulé assignment for aromatic systems
         ├── isotopes.rs    # Isotopic masses (NIST)
         ├── data_loss.rs   # What each file format cannot store
         ├── storage.rs     # Atomic file writes
-        ├── ui/            # Dialogs extracted from app.rs
+        ├── recovery.rs    # Copies of unsaved work
+        ├── selection.rs   # Copy, move, align and delete any content
+        ├── ui/            # Dialogs independent of the application state
         ├── elements.rs    # Periodic table, IUPAC atomic weights & CPK colors
         ├── templates.rs   # Built-in chemical templates and attachment/fusion logic
-        ├── formats.rs     # JSON, SMILES, MOL V2000, SDF, XYZ, SVG & PNG I/O
+        ├── formats.rs     # JSON, SMILES, MOL V2000, SDF & XYZ I/O
+        ├── scene.rs       # Drawing surface shared by the canvas and the exports
+        ├── export/        # SVG, PDF & PNG
         ├── render.rs      # 2D canvas renderer, style previews & vector tool icons
         └── theme.rs       # Light/Dark color palettes and egui style integration
 ```

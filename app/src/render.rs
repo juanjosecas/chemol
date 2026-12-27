@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
@@ -12,6 +13,8 @@ use crate::model::{
     DrawKind, DrawObject, HydrogenPos, ImplicitHMode, Page, RadicalKind, StructureStyle,
     DEFAULT_GRID_SPACING,
 };
+use crate::scene::{clip_segment, draw_text, translucent, Surface, TextLine};
+use crate::selection::objects;
 use crate::templates::ChemTemplate;
 use crate::theme::{CanvasColors, ThemePalette};
 
@@ -41,7 +44,7 @@ impl ViewTransform {
 pub struct RenderOverlay<'a> {
     pub selected_atoms: &'a HashSet<u64>,
     pub selected_bonds: &'a HashSet<u64>,
-    pub selected_draw: &'a HashSet<u64>,
+    pub selected_objects: &'a HashSet<u64>,
     pub hovered_atom: Option<u64>,
     pub hovered_bond: Option<u64>,
     pub preview_line: Option<(Pos2, Pos2, BondOrder, BondStereo)>,
@@ -52,6 +55,41 @@ pub struct RenderOverlay<'a> {
     pub preview_draw: Option<&'a DrawObject>,
     pub show_grid: bool,
     pub ball_and_stick_3d: bool,
+}
+
+static NOTHING_SELECTED: LazyLock<HashSet<u64>> = LazyLock::new(HashSet::new);
+
+impl RenderOverlay<'static> {
+    /// Page content only, as in previews and exports.
+    pub fn content_only(ball_and_stick_3d: bool) -> Self {
+        Self {
+            selected_atoms: &NOTHING_SELECTED,
+            selected_bonds: &NOTHING_SELECTED,
+            selected_objects: &NOTHING_SELECTED,
+            hovered_atom: None,
+            hovered_bond: None,
+            preview_line: None,
+            preview_chain: &[],
+            preview_template: None,
+            select_rect: None,
+            lasso_points: &[],
+            preview_draw: None,
+            show_grid: false,
+            ball_and_stick_3d,
+        }
+    }
+}
+
+/// Size of annotations relative to the atom labels.
+const ANNOTATION_SCALE: f32 = 0.85;
+/// Size of atom numbers, map numbers and stereo descriptors relative to the atom labels.
+const BADGE_SCALE: f32 = 0.6;
+
+/// Atom label placed on the canvas, with its element symbol on the atom position.
+struct AtomLabel {
+    line: TextLine,
+    left_middle: Pos2,
+    boxes: Vec<Rect>,
 }
 
 pub fn render_canvas(
@@ -133,185 +171,18 @@ pub fn render_canvas(
         }
     }
 
-    // 1. Draw-mode objects (behind structures if filled, or neatly layered)
-    for obj in &page.draw_objects {
-        let is_sel = overlay.selected_draw.contains(&obj.id);
-        draw_vector_object(painter, vt, obj, is_sel, colors);
-    }
+    render_page_content(painter, vt, page, style, overlay, colors);
 
-    // 2. Polymer brackets
-    for br in &page.brackets {
-        let a = vt.world_to_screen(br.x1.min(br.x2), br.y1.min(br.y2));
-        let b = vt.world_to_screen(br.x1.max(br.x2), br.y1.max(br.y2));
-        let lip = 10.0 * vt.zoom;
-        let stroke = Stroke::new((1.8 * vt.zoom).max(1.0), colors.ink);
-        // Left bracket [
-        painter.line_segment([Pos2::new(a.x + lip, a.y), a], stroke);
-        painter.line_segment([a, Pos2::new(a.x, b.y)], stroke);
-        painter.line_segment([Pos2::new(a.x, b.y), Pos2::new(a.x + lip, b.y)], stroke);
-        // Right bracket ]
-        painter.line_segment([Pos2::new(b.x - lip, a.y), Pos2::new(b.x, a.y)], stroke);
-        painter.line_segment([Pos2::new(b.x, a.y), b], stroke);
-        painter.line_segment([b, Pos2::new(b.x - lip, b.y)], stroke);
-        if !br.subscript.is_empty() {
-            painter.text(
-                Pos2::new(b.x + 5.0 * vt.zoom, b.y + 2.0 * vt.zoom),
-                Align2::LEFT_CENTER,
-                &br.subscript,
-                FontId::proportional((12.0 * vt.zoom).max(8.0)),
-                colors.ink,
-            );
-        }
-    }
-
-    // 3. Reaction Plus signs
-    for pl in &page.pluses {
-        let c = vt.world_to_screen(pl.x, pl.y);
-        let r = 9.0 * vt.zoom;
-        let stroke = Stroke::new((2.0 * vt.zoom).max(1.2), colors.ink);
-        painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], stroke);
-        painter.line_segment([Pos2::new(c.x, c.y - r), Pos2::new(c.x, c.y + r)], stroke);
-    }
-
-    // 4. Reaction Arrows
-    for arr in &page.arrows {
-        draw_reaction_arrow(painter, vt, arr, colors);
-    }
-
-    // 5. Find rings for double-bond inward alignment and aromatic circles
-    let rings = find_small_rings(page);
-    let ring_centers: Vec<(Vec<u64>, Pos2)> = rings
-        .iter()
-        .filter_map(|r| {
-            let mut sx = 0.0;
-            let mut sy = 0.0;
-            let mut n = 0.0;
-            for &aid in r {
-                if let Some(a) = page.find_atom(aid) {
-                    sx += a.x;
-                    sy += a.y;
-                    n += 1.0;
-                }
-            }
-            if n > 0.0 {
-                Some((r.clone(), Pos2::new(sx / n, sy / n)))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    // Draw aromatic circles if style.show_aromatic_circles is enabled or ring has explicit Aromatic bonds
-    for (ring, center_w) in &ring_centers {
-        let has_arom_bond = (0..ring.len()).all(|i| {
-            let u = ring[i];
-            let v = ring[(i + 1) % ring.len()];
-            page.bonds.iter().any(|bd| {
-                ((bd.a == u && bd.b == v) || (bd.a == v && bd.b == u))
-                    && bd.order == BondOrder::Aromatic
-            })
-        });
-        if has_arom_bond || (style.show_aromatic_circles && is_ring_aromatic(page, ring)) {
-            let sc = vt.world_to_screen(center_w.x, center_w.y);
-            // Average distance to ring vertices
-            let avg_r = ring
-                .iter()
-                .filter_map(|&id| page.find_atom(id))
-                .map(|a| ((a.x - center_w.x).powi(2) + (a.y - center_w.y).powi(2)).sqrt())
-                .sum::<f32>()
-                / (ring.len().max(1) as f32);
-            let rad = avg_r * 0.62 * vt.zoom;
-            let ring_col = match style.color_scheme {
-                ColorScheme::Shapely => colors.shapely,
-                _ => colors.ink,
-            };
-            painter.circle_stroke(
-                sc,
-                rad,
-                Stroke::new((style.wireframe_width_px() * 0.85 * vt.zoom).max(1.0), ring_col),
-            );
-        }
-    }
-
-    // Check if any atoms have 3D Z depth
-    let has_3d_depth = page.atoms.iter().any(|a| a.z.abs() > 0.5);
-
-    // 6. Depth-sorted Bonds
-    let mut bond_order_indices: Vec<(usize, f32)> = page
-        .bonds
-        .iter()
-        .enumerate()
-        .map(|(i, b)| {
-            let z1 = page.find_atom(b.a).map(|a| a.z).unwrap_or(0.0);
-            let z2 = page.find_atom(b.b).map(|a| a.z).unwrap_or(0.0);
-            (i, (z1 + z2) * 0.5)
-        })
-        .collect();
-    if has_3d_depth {
-        bond_order_indices.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    }
-
-    for (bi, avg_z) in bond_order_indices {
-        let bond = &page.bonds[bi];
-        let (Some(a1), Some(a2)) = (page.find_atom(bond.a), page.find_atom(bond.b)) else {
-            continue;
-        };
-        let is_sel = overlay.selected_bonds.contains(&bond.id)
-            || (overlay.selected_atoms.contains(&bond.a) && overlay.selected_atoms.contains(&bond.b));
-        let is_hov = overlay.hovered_bond == Some(bond.id);
-
-        // If show_aromatic_circles is on and this bond is part of an aromatic ring, draw single ring frame
-        let suppress_kekule_double = style.show_aromatic_circles
-            && bond.order == BondOrder::Double
-            && ring_centers.iter().any(|(r, _)| {
-                is_ring_aromatic(page, r) && r.contains(&bond.a) && r.contains(&bond.b)
-            });
-
-        draw_bond(
-            painter,
-            vt,
-            bond,
-            a1,
-            a2,
-            style,
-            &ring_centers,
-            is_sel,
-            is_hov,
-            suppress_kekule_double,
-            if has_3d_depth { Some(avg_z) } else { None },
-            colors,
+    for (_, area) in objects(page).into_iter().filter(|(id, _)| overlay.selected_objects.contains(id)) {
+        let frame = Rect::from_min_max(
+            vt.world_to_screen(area.min.x, area.min.y),
+            vt.world_to_screen(area.max.x, area.max.y),
         );
+        let outline = Stroke::new(1.0_f32, Color32::from_rgb(48, 114, 210));
+        painter.rect_stroke(frame.expand(3.0), 1.0, outline, egui::StrokeKind::Outside);
     }
 
-    // 7. Depth-sorted Atoms
-    let mut atom_indices: Vec<(usize, f32)> = page
-        .atoms
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (i, a.z))
-        .collect();
-    if has_3d_depth {
-        atom_indices.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    }
-
-    for (ai, _) in atom_indices {
-        let atom = &page.atoms[ai];
-        let is_sel = overlay.selected_atoms.contains(&atom.id);
-        let is_hov = overlay.hovered_atom == Some(atom.id);
-        draw_atom(
-            painter,
-            vt,
-            page,
-            atom,
-            style,
-            is_sel,
-            is_hov,
-            overlay.ball_and_stick_3d && has_3d_depth,
-            colors,
-        );
-    }
-
-    // 8. Interactive Overlays (Ghost bond, Chain preview, Template ghost, Selection box, Lasso)
+    // Interactive Overlays (Ghost bond, Chain preview, Template ghost, Selection box, Lasso)
     if let Some((p1, p2, order, stereo)) = overlay.preview_line {
         let s1 = vt.world_to_screen(p1.x, p1.y);
         let s2 = vt.world_to_screen(p2.x, p2.y);
@@ -384,7 +255,7 @@ pub fn render_canvas(
     }
 
     if let Some(obj) = overlay.preview_draw {
-        draw_vector_object(painter, vt, obj, true, colors);
+        draw_vector_object(painter, vt, obj, colors);
     }
 
     if let Some(r) = overlay.select_rect {
@@ -405,15 +276,228 @@ pub fn render_canvas(
     }
 }
 
+/// Draw everything the page contains. The canvas, the previews and the exports all use this.
+pub fn render_page_content(
+    surface: &dyn Surface,
+    vt: &ViewTransform,
+    page: &Page,
+    style: &StructureStyle,
+    overlay: &RenderOverlay<'_>,
+    colors: &CanvasColors,
+) {
+    // 1. Draw-mode objects (behind structures if filled, or neatly layered)
+    for obj in &page.draw_objects {
+        draw_vector_object(surface, vt, obj, colors);
+    }
+
+    // 2. Polymer brackets
+    for br in &page.brackets {
+        let a = vt.world_to_screen(br.x1.min(br.x2), br.y1.min(br.y2));
+        let b = vt.world_to_screen(br.x1.max(br.x2), br.y1.max(br.y2));
+        let lip = 10.0 * vt.zoom;
+        let stroke = Stroke::new((1.8 * vt.zoom).max(1.0), colors.ink);
+        // Left bracket [
+        surface.line_segment([Pos2::new(a.x + lip, a.y), a], stroke);
+        surface.line_segment([a, Pos2::new(a.x, b.y)], stroke);
+        surface.line_segment([Pos2::new(a.x, b.y), Pos2::new(a.x + lip, b.y)], stroke);
+        // Right bracket ]
+        surface.line_segment([Pos2::new(b.x - lip, a.y), Pos2::new(b.x, a.y)], stroke);
+        surface.line_segment([Pos2::new(b.x, a.y), b], stroke);
+        surface.line_segment([b, Pos2::new(b.x - lip, b.y)], stroke);
+        if !br.subscript.is_empty() {
+            draw_text(
+                surface,
+                Pos2::new(b.x + 5.0 * vt.zoom, b.y),
+                Align2::LEFT_CENTER,
+                &br.subscript,
+                style.font_size_px() * ANNOTATION_SCALE * vt.zoom,
+                style.atom_font.is_monospace(),
+                colors.ink,
+            );
+        }
+    }
+
+    // 3. Reaction Plus signs
+    for pl in &page.pluses {
+        let c = vt.world_to_screen(pl.x, pl.y);
+        let r = 9.0 * vt.zoom;
+        let stroke = Stroke::new((2.0 * vt.zoom).max(1.2), colors.ink);
+        surface.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], stroke);
+        surface.line_segment([Pos2::new(c.x, c.y - r), Pos2::new(c.x, c.y + r)], stroke);
+    }
+
+    // 4. Reaction Arrows
+    for arr in &page.arrows {
+        draw_reaction_arrow(surface, vt, arr, style, colors);
+    }
+
+    render_structures(surface, vt, page, style, overlay, colors);
+}
+
+/// Bonds and atoms, without annotations.
+fn render_structures(
+    surface: &dyn Surface,
+    vt: &ViewTransform,
+    page: &Page,
+    style: &StructureStyle,
+    overlay: &RenderOverlay<'_>,
+    colors: &CanvasColors,
+) {
+    // 5. Find rings for double-bond inward alignment and aromatic circles
+    let rings = find_small_rings(page);
+    let ring_centers: Vec<(Vec<u64>, Pos2)> = rings
+        .iter()
+        .filter_map(|r| {
+            let mut sx = 0.0;
+            let mut sy = 0.0;
+            let mut n = 0.0;
+            for &aid in r {
+                if let Some(a) = page.find_atom(aid) {
+                    sx += a.x;
+                    sy += a.y;
+                    n += 1.0;
+                }
+            }
+            if n > 0.0 {
+                Some((r.clone(), Pos2::new(sx / n, sy / n)))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Draw aromatic circles if style.show_aromatic_circles is enabled or ring has explicit Aromatic bonds
+    for (ring, center_w) in &ring_centers {
+        let has_arom_bond = (0..ring.len()).all(|i| {
+            let u = ring[i];
+            let v = ring[(i + 1) % ring.len()];
+            page.bonds.iter().any(|bd| {
+                ((bd.a == u && bd.b == v) || (bd.a == v && bd.b == u))
+                    && bd.order == BondOrder::Aromatic
+            })
+        });
+        if has_arom_bond || (style.show_aromatic_circles && is_ring_aromatic(page, ring)) {
+            let sc = vt.world_to_screen(center_w.x, center_w.y);
+            // Average distance to ring vertices
+            let avg_r = ring
+                .iter()
+                .filter_map(|&id| page.find_atom(id))
+                .map(|a| ((a.x - center_w.x).powi(2) + (a.y - center_w.y).powi(2)).sqrt())
+                .sum::<f32>()
+                / (ring.len().max(1) as f32);
+            let rad = avg_r * 0.62 * vt.zoom;
+            let ring_col = match style.color_scheme {
+                ColorScheme::Shapely => colors.shapely,
+                _ => colors.ink,
+            };
+            surface.circle_stroke(
+                sc,
+                rad,
+                Stroke::new((style.wireframe_width_px() * 0.85 * vt.zoom).max(1.0), ring_col),
+            );
+        }
+    }
+
+    // Check if any atoms have 3D Z depth
+    let has_3d_depth = page.atoms.iter().any(|a| a.z.abs() > 0.5);
+    let ball_and_stick = overlay.ball_and_stick_3d && has_3d_depth;
+
+    let labels: HashMap<u64, AtomLabel> = page
+        .atoms
+        .iter()
+        .filter(|_| !ball_and_stick)
+        .filter_map(|a| Some((a.id, atom_label(surface, vt, page, a, style)?)))
+        .collect();
+    let label_boxes = |id: u64| labels.get(&id).map_or(&[][..], |l| l.boxes.as_slice());
+
+    // 6. Depth-sorted Bonds
+    let mut bond_order_indices: Vec<(usize, f32)> = page
+        .bonds
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let z1 = page.find_atom(b.a).map(|a| a.z).unwrap_or(0.0);
+            let z2 = page.find_atom(b.b).map(|a| a.z).unwrap_or(0.0);
+            (i, (z1 + z2) * 0.5)
+        })
+        .collect();
+    if has_3d_depth {
+        bond_order_indices.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    for (bi, avg_z) in bond_order_indices {
+        let bond = &page.bonds[bi];
+        let (Some(a1), Some(a2)) = (page.find_atom(bond.a), page.find_atom(bond.b)) else {
+            continue;
+        };
+        let is_sel = overlay.selected_bonds.contains(&bond.id)
+            || (overlay.selected_atoms.contains(&bond.a) && overlay.selected_atoms.contains(&bond.b));
+        let is_hov = overlay.hovered_bond == Some(bond.id);
+
+        // If show_aromatic_circles is on and this bond is part of an aromatic ring, draw single ring frame
+        let suppress_kekule_double = style.show_aromatic_circles
+            && bond.order == BondOrder::Double
+            && ring_centers.iter().any(|(r, _)| {
+                is_ring_aromatic(page, r) && r.contains(&bond.a) && r.contains(&bond.b)
+            });
+
+        draw_bond(
+            surface,
+            vt,
+            bond,
+            a1,
+            a2,
+            style,
+            &ring_centers,
+            [label_boxes(bond.a), label_boxes(bond.b)],
+            is_sel,
+            is_hov,
+            suppress_kekule_double,
+            if has_3d_depth { Some(avg_z) } else { None },
+            colors,
+        );
+    }
+
+    // 7. Depth-sorted Atoms
+    let mut atom_indices: Vec<(usize, f32)> = page
+        .atoms
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (i, a.z))
+        .collect();
+    if has_3d_depth {
+        atom_indices.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    for (ai, _) in atom_indices {
+        let atom = &page.atoms[ai];
+        let is_sel = overlay.selected_atoms.contains(&atom.id);
+        let is_hov = overlay.hovered_atom == Some(atom.id);
+        draw_atom(
+            surface,
+            vt,
+            page,
+            atom,
+            labels.get(&atom.id),
+            style,
+            is_sel,
+            is_hov,
+            ball_and_stick,
+            colors,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_bond(
-    painter: &Painter,
+    surface: &dyn Surface,
     vt: &ViewTransform,
     bond: &Bond,
     a1: &Atom,
     a2: &Atom,
     style: &StructureStyle,
     ring_centers: &[(Vec<u64>, Pos2)],
+    label_boxes: [&[Rect]; 2],
     selected: bool,
     hovered: bool,
     suppress_kekule_double: bool,
@@ -437,7 +521,7 @@ fn draw_bond(
         } else {
             colors.hover_halo
         };
-        painter.line_segment([p1, p2], Stroke::new((9.0 * vt.zoom).max(6.0), halo));
+        surface.line_segment([p1, p2], Stroke::new((9.0 * vt.zoom).max(6.0), halo));
     }
 
     // Subtle 3D depth shading or ColorScheme tint
@@ -473,20 +557,29 @@ fn draw_bond(
     let width = (style.wireframe_width_px() * vt.zoom).max(0.8);
     let stroke = Stroke::new(width, base_col);
 
+    let line = |a: Pos2, b: Pos2| {
+        if let Some(points) = clip_segment(a, b, label_boxes[0], label_boxes[1]) {
+            surface.line_segment(points, stroke);
+        }
+    };
+    let Some([v1, v2]) = clip_segment(p1, p2, label_boxes[0], label_boxes[1]) else {
+        return;
+    };
+
     // Stereo bonds override single-bond appearance (wedge end = 1.5 * bold_bond_width)
     if bond.order == BondOrder::Single {
         let wedge_hw = style.wedge_end_half_width_px() * vt.zoom;
         match bond.stereo {
             BondStereo::UpWedge => {
-                draw_wedge_screen(painter, p1, p2, wedge_hw, base_col);
+                draw_wedge_screen(surface, v1, v2, wedge_hw, base_col);
                 return;
             }
             BondStereo::DownHash => {
-                draw_hash_screen(painter, p1, p2, wedge_hw, style.hash_spacing_px() * vt.zoom, stroke);
+                draw_hash_screen(surface, v1, v2, wedge_hw, style.hash_spacing_px() * vt.zoom, stroke);
                 return;
             }
             BondStereo::UndefinedWavy => {
-                draw_wavy_screen(painter, p1, p2, 3.5 * vt.zoom, stroke);
+                draw_wavy_screen(surface, v1, v2, 3.5 * vt.zoom, stroke);
                 return;
             }
             BondStereo::None => {}
@@ -501,14 +594,14 @@ fn draw_bond(
 
     match eff_order {
         BondOrder::Single | BondOrder::Aromatic => {
-            painter.line_segment([p1, p2], stroke);
+            line(p1, p2);
         }
         BondOrder::Coordinating => {
-            painter.line_segment([p1, p2], stroke);
+            line(p1, p2);
             let head = 8.0 * vt.zoom;
-            let tip = p2 - dir * (6.0 * vt.zoom);
-            painter.line_segment([tip, tip - dir * head + norm * (head * 0.45)], stroke);
-            painter.line_segment([tip, tip - dir * head - norm * (head * 0.45)], stroke);
+            let tip = v2;
+            line(tip, tip - dir * head + norm * (head * 0.45));
+            line(tip, tip - dir * head - norm * (head * 0.45));
         }
         BondOrder::Double => {
             let sep = style.double_bond_spacing_px() * vt.zoom;
@@ -535,28 +628,28 @@ fn draw_bond(
             };
 
             if let Some(side) = ring_side {
-                painter.line_segment([p1, p2], stroke);
+                line(p1, p2);
                 let inset = (len * 0.14).min(8.0 * vt.zoom);
                 let off = norm * (sep * side);
-                painter.line_segment([p1 + dir * inset + off, p2 - dir * inset + off], stroke);
+                line(p1 + dir * inset + off, p2 - dir * inset + off);
             } else {
                 let half = norm * (sep * 0.46);
-                painter.line_segment([p1 + half, p2 + half], stroke);
-                painter.line_segment([p1 - half, p2 - half], stroke);
+                line(p1 + half, p2 + half);
+                line(p1 - half, p2 - half);
             }
         }
         BondOrder::Triple => {
             let sep = style.double_bond_spacing_px() * 0.85 * vt.zoom;
             let off = norm * sep;
             let inset = (len * 0.08).min(5.0 * vt.zoom);
-            painter.line_segment([p1, p2], stroke);
-            painter.line_segment([p1 + dir * inset + off, p2 - dir * inset + off], stroke);
-            painter.line_segment([p1 + dir * inset - off, p2 - dir * inset - off], stroke);
+            line(p1, p2);
+            line(p1 + dir * inset + off, p2 - dir * inset + off);
+            line(p1 + dir * inset - off, p2 - dir * inset - off);
         }
     }
 }
 
-fn draw_wedge_screen(painter: &Painter, p1: Pos2, p2: Pos2, half_w: f32, color: Color32) {
+fn draw_wedge_screen(surface: &dyn Surface, p1: Pos2, p2: Pos2, half_w: f32, color: Color32) {
     let d = p2 - p1;
     let len = d.length();
     if len < 1.0 {
@@ -564,15 +657,11 @@ fn draw_wedge_screen(painter: &Painter, p1: Pos2, p2: Pos2, half_w: f32, color: 
     }
     let dir = d / len;
     let n = Vec2::new(-dir.y, dir.x) * half_w;
-    painter.add(egui::Shape::convex_polygon(
-        vec![p1, p2 + n, p2 - n],
-        color,
-        Stroke::NONE,
-    ));
+    surface.polygon(vec![p1, p2 + n, p2 - n], color);
 }
 
 fn draw_hash_screen(
-    painter: &Painter,
+    surface: &dyn Surface,
     p1: Pos2,
     p2: Pos2,
     half_w: f32,
@@ -591,11 +680,11 @@ fn draw_hash_screen(
         let t = (i as f32) / (steps as f32);
         let c = p1 + d * t;
         let hw = half_w * t;
-        painter.line_segment([c - n * hw, c + n * hw], stroke);
+        surface.line_segment([c - n * hw, c + n * hw], stroke);
     }
 }
 
-fn draw_wavy_screen(painter: &Painter, p1: Pos2, p2: Pos2, amp: f32, stroke: Stroke) {
+fn draw_wavy_screen(surface: &dyn Surface, p1: Pos2, p2: Pos2, amp: f32, stroke: Stroke) {
     let d = p2 - p1;
     let len = d.length();
     if len < 1.0 {
@@ -609,76 +698,21 @@ fn draw_wavy_screen(painter: &Painter, p1: Pos2, p2: Pos2, amp: f32, stroke: Str
         let t = (i as f32) / (segs as f32);
         let wave = (t * std::f32::consts::TAU * 3.0).sin() * amp;
         let pt = p1 + d * t + n * wave;
-        painter.line_segment([prev, pt], stroke);
+        surface.line_segment([prev, pt], stroke);
         prev = pt;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_atom(
-    painter: &Painter,
+/// Label of an atom, or `None` when it is drawn as a plain vertex.
+fn atom_label(
+    surface: &dyn Surface,
     vt: &ViewTransform,
     page: &Page,
     atom: &Atom,
     style: &StructureStyle,
-    selected: bool,
-    hovered: bool,
-    ball_and_stick: bool,
-    colors: &CanvasColors,
-) {
-    let pos = vt.world_to_screen(atom.x, atom.y);
+) -> Option<AtomLabel> {
     let nbs = page.neighbors(atom.id);
     let deg = nbs.len();
-
-    // Selection / hover circle
-    if selected || hovered {
-        let col = if selected {
-            colors.selection_halo
-        } else {
-            colors.hover_halo
-        };
-        painter.circle_filled(pos, (10.5 * vt.zoom).clamp(6.0, 18.0), col);
-    }
-
-    let atom_color = if let Some([r, g, b]) = atom.color_override {
-        Color32::from_rgb(r, g, b)
-    } else {
-        match style.color_scheme {
-            ColorScheme::Monochrome => colors.ink,
-            ColorScheme::Cpk => lookup_element(&atom.element)
-                .map(|e| e.color_for_bg(colors.is_dark_sheet, colors.ink))
-                .unwrap_or(colors.ink),
-            ColorScheme::Shapely => {
-                if colors.is_dark_sheet {
-                    colors.shapely
-                } else {
-                    match atom.element.as_str() {
-                        "C" | "H" => Color32::from_rgb(108, 36, 168),
-                        "O" | "N" => Color32::from_rgb(126, 34, 206),
-                        _ => Color32::from_rgb(91, 33, 182),
-                    }
-                }
-            }
-        }
-    };
-
-    // 3D Ball-and-Stick mode renders shaded spheres
-    if ball_and_stick {
-        let rad = match atom.element.as_str() {
-            "H" => 6.0,
-            "C" => 8.5,
-            "N" | "O" | "F" => 8.2,
-            _ => 10.0,
-        } * vt.zoom;
-        painter.circle_filled(pos, rad, atom_color);
-        painter.circle_filled(
-            pos + Vec2::new(-rad * 0.28, -rad * 0.28),
-            rad * 0.32,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 130),
-        );
-        painter.circle_stroke(pos, rad, Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 90)));
-        return;
-    }
 
     // Determine whether to display atom text based on CarbonLabelMode & ImplicitHMode
     let is_carbon = atom.element == "C" && atom.custom_label.is_none();
@@ -716,166 +750,191 @@ fn draw_atom(
         }
         ImplicitHMode::All => raw_ih,
     };
+    if !show_label {
+        return None;
+    }
+
+    let ih = shown_ih;
+    // Determine left vs right hydrogen placement for natural look (e.g., H3C— vs —CH3)
+    let h_left = match atom.h_pos {
+        HydrogenPos::Left => true,
+        HydrogenPos::Right | HydrogenPos::Top | HydrogenPos::Bottom => false,
+        HydrogenPos::Auto => {
+            if deg == 1 {
+                if let Some(nb) = page.find_atom(nbs[0].0) {
+                    nb.x > atom.x + 4.0
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    };
+
+    let mut before = String::new();
+    if let Some(iso) = atom.isotope {
+        before.push_str(&to_superscript(&iso.to_string()));
+    }
+    let hydrogens = match ih {
+        0 => String::new(),
+        1 => "H".to_string(),
+        n => format!("H{}", to_subscript(n as usize)),
+    };
+    let symbol = atom.custom_label.as_deref().unwrap_or(&atom.element);
+    let mut after = String::new();
+    if atom.custom_label.is_none() {
+        if h_left {
+            before.insert_str(0, &hydrogens);
+        } else {
+            after.push_str(&hydrogens);
+        }
+    }
+
+    if atom.charge != 0 {
+        if atom.charge.abs() > 1 {
+            after.push_str(&to_superscript(&atom.charge.unsigned_abs().to_string()));
+        }
+        after.push(if atom.charge > 0 { '⁺' } else { '⁻' });
+    }
+
+    match atom.radical {
+        RadicalKind::None => {}
+        RadicalKind::Monoradical => after.push('•'),
+        RadicalKind::SingletBiradical => after.push(':'),
+        RadicalKind::TripletBiradical => after.push_str("••"),
+        RadicalKind::RadicalCation => after.push_str("•⁺"),
+        RadicalKind::RadicalAnion => after.push_str("•⁻"),
+    }
+
+    let size = (style.font_size_px() * vt.zoom).max(5.0);
+    let mono = style.atom_font.is_monospace();
+    let width = |s: &str| TextLine::new(surface, s, size, mono).width;
+    let pos = vt.world_to_screen(atom.x, atom.y);
+    let left_middle = Pos2::new(pos.x - width(&before) - width(symbol) * 0.5, pos.y);
+    let line = TextLine::new(surface, &format!("{before}{symbol}{after}"), size, mono);
+    let boxes = line.boxes(left_middle, size * 0.12);
+    Some(AtomLabel { line, left_middle, boxes })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_atom(
+    surface: &dyn Surface,
+    vt: &ViewTransform,
+    page: &Page,
+    atom: &Atom,
+    label: Option<&AtomLabel>,
+    style: &StructureStyle,
+    selected: bool,
+    hovered: bool,
+    ball_and_stick: bool,
+    colors: &CanvasColors,
+) {
+    let pos = vt.world_to_screen(atom.x, atom.y);
+
+    // Selection / hover circle
+    if selected || hovered {
+        let col = if selected {
+            colors.selection_halo
+        } else {
+            colors.hover_halo
+        };
+        surface.circle_filled(pos, (10.5 * vt.zoom).clamp(6.0, 18.0), col);
+    }
+
+    let atom_color = if let Some([r, g, b]) = atom.color_override {
+        Color32::from_rgb(r, g, b)
+    } else {
+        match style.color_scheme {
+            ColorScheme::Monochrome => colors.ink,
+            ColorScheme::Cpk => lookup_element(&atom.element)
+                .map(|e| e.color_for_bg(colors.is_dark_sheet, colors.ink))
+                .unwrap_or(colors.ink),
+            ColorScheme::Shapely => {
+                if colors.is_dark_sheet {
+                    colors.shapely
+                } else {
+                    match atom.element.as_str() {
+                        "C" | "H" => Color32::from_rgb(108, 36, 168),
+                        "O" | "N" => Color32::from_rgb(126, 34, 206),
+                        _ => Color32::from_rgb(91, 33, 182),
+                    }
+                }
+            }
+        }
+    };
+
+    // 3D Ball-and-Stick mode renders shaded spheres
+    if ball_and_stick {
+        let rad = match atom.element.as_str() {
+            "H" => 6.0,
+            "C" => 8.5,
+            "N" | "O" | "F" => 8.2,
+            _ => 10.0,
+        } * vt.zoom;
+        surface.circle_filled(pos, rad, atom_color);
+        surface.circle_filled(
+            pos + Vec2::new(-rad * 0.28, -rad * 0.28),
+            rad * 0.32,
+            translucent([255, 255, 255, 130]),
+        );
+        surface.circle_stroke(pos, rad, Stroke::new(0.8_f32, translucent([0, 0, 0, 90])));
+        return;
+    }
 
     let overvalent = style.error_highlighting && is_overvalent(page, atom);
     if overvalent {
-        painter.circle_filled(
+        surface.circle_filled(
             pos,
             (11.0 * vt.zoom).clamp(7.0, 20.0),
             Color32::from_rgba_unmultiplied(235, 45, 45, 52),
         );
     }
 
-    if show_label {
-        let ih = shown_ih;
-        // Determine left vs right hydrogen placement for natural look (e.g., H3C— vs —CH3)
-        let h_left = match atom.h_pos {
-            HydrogenPos::Left => true,
-            HydrogenPos::Right | HydrogenPos::Top | HydrogenPos::Bottom => false,
-            HydrogenPos::Auto => {
-                if deg == 1 {
-                    if let Some(nb) = page.find_atom(nbs[0].0) {
-                        nb.x > atom.x + 4.0
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-        };
-
-        let mut text = String::new();
-        if let Some(iso) = atom.isotope {
-            text.push_str(&to_superscript(&iso.to_string()));
-        }
-        if let Some(ref custom) = atom.custom_label {
-            text.push_str(custom);
-        } else if ih > 0 && h_left {
-            text.push('H');
-            if ih > 1 {
-                text.push_str(&to_subscript(ih as usize));
-            }
-            text.push_str(&atom.element);
-        } else {
-            text.push_str(&atom.element);
-            if ih > 0 {
-                text.push('H');
-                if ih > 1 {
-                    text.push_str(&to_subscript(ih as usize));
-                }
-            }
-        }
-
-        if atom.charge != 0 {
-            let chg_s = if atom.charge == 1 {
-                "+".to_string()
-            } else if atom.charge == -1 {
-                "-".to_string()
-            } else if atom.charge > 1 {
-                format!("{}+", atom.charge)
-            } else {
-                format!("{}-", -atom.charge)
-            };
-            text.push_str(&to_superscript(&chg_s));
-        }
-
-        match atom.radical {
-            RadicalKind::None => {}
-            RadicalKind::Monoradical => text.push('•'),
-            RadicalKind::SingletBiradical => text.push(':'),
-            RadicalKind::TripletBiradical => text.push_str("••"),
-            RadicalKind::RadicalCation => text.push_str("•+"),
-            RadicalKind::RadicalAnion => text.push_str("•-"),
-        }
-
-        let fsize = (style.font_size_px() * vt.zoom).clamp(8.0, 42.0);
-        let font = if style.atom_font.is_monospace() {
-            FontId::monospace(fsize)
-        } else {
-            FontId::proportional(fsize)
-        };
-        let sym_only = atom.custom_label.as_deref().unwrap_or(&atom.element);
-        let sym_w = painter
-            .layout_no_wrap(sym_only.to_string(), font.clone(), atom_color)
-            .size()
-            .x;
-        let galley = painter.layout_no_wrap(text.clone(), font.clone(), atom_color);
-        let gsize = galley.size();
-
-        // Anchor the primary atom symbol right on the bond vertex so H3C— and —CH3 align perfectly!
-        let anchor_offset_x = if atom.custom_label.is_none() && ih > 0 && atom.charge == 0 && atom.isotope.is_none() {
-            if h_left {
-                -(gsize.x - sym_w) * 0.5
-            } else {
-                (gsize.x - sym_w) * 0.5
-            }
-        } else {
-            0.0
-        };
-        let label_center = Pos2::new(pos.x + anchor_offset_x, pos.y);
-
-        let pad = Vec2::new(2.5 * vt.zoom, 1.0 * vt.zoom);
-        let bg_rect = Rect::from_center_size(label_center, gsize + pad * 2.0);
-        painter.rect_filled(bg_rect, 3.0 * vt.zoom, colors.sheet_bg);
-        painter.galley(label_center - gsize * 0.5, galley, atom_color);
-
-        // Valence error highlighting (red box + underline)
+    if let Some(label) = label {
+        label.line.draw(surface, label.left_middle, atom_color);
         if overvalent {
-            painter.rect_stroke(
-                bg_rect.expand(1.5),
+            let area = label.boxes.iter().fold(Rect::NOTHING, |all, b| all.union(*b));
+            surface.rect(
+                area.expand(1.5),
                 3.0,
+                Color32::TRANSPARENT,
                 Stroke::new(1.4_f32, colors.error),
-                egui::StrokeKind::Outside,
             );
         }
     } else if overvalent {
-        painter.circle_stroke(pos, 7.0 * vt.zoom, Stroke::new(1.8_f32, colors.error));
+        surface.circle_stroke(pos, 7.0 * vt.zoom, Stroke::new(1.8_f32, colors.error));
     }
 
-    // Atom Numbering badge
+    // Badges sit at the corners of the label, or next to the vertex
+    let size = (style.font_size_px() * BADGE_SCALE * vt.zoom).max(5.0);
+    let area = label
+        .and_then(|l| l.boxes.iter().copied().reduce(|a, b| a.union(b)))
+        .unwrap_or(Rect::from_center_size(pos, Vec2::splat(6.0 * vt.zoom)));
+    let badge = |at: Pos2, align: Align2, text: &str, color: Color32| {
+        draw_text(surface, at, align, text, size, style.atom_font.is_monospace(), color);
+    };
     if style.show_atom_numbers {
         if let Some(num) = atom.atom_number {
-            let lbl = style.numbering_style.format(num);
-            painter.text(
-                pos + Vec2::new(9.0 * vt.zoom, -10.0 * vt.zoom),
-                Align2::LEFT_CENTER,
-                lbl,
-                FontId::proportional((10.0 * vt.zoom).clamp(7.0, 22.0)),
-                colors.atom_number,
-            );
+            let text = style.numbering_style.format(num);
+            badge(area.right_top(), Align2::LEFT_CENTER, &text, colors.atom_number);
         }
     }
-
-    // Reaction Atom-Atom Mapping number (:1, :2)
     if let Some(map_n) = atom.map_number {
-        painter.text(
-            pos + Vec2::new(-10.0 * vt.zoom, -10.0 * vt.zoom),
-            Align2::RIGHT_CENTER,
-            format!(":{}", map_n),
-            FontId::proportional((10.0 * vt.zoom).clamp(7.0, 20.0)),
-            colors.atom_map,
-        );
+        badge(area.left_top(), Align2::RIGHT_CENTER, &format!(":{map_n}"), colors.atom_map);
     }
-
-    // Stereo descriptor (R)/(S)
     if style.show_stereo_descriptors {
         if let Some(ref sd) = atom.stereo_descriptor {
-            painter.text(
-                pos + Vec2::new(10.0 * vt.zoom, 10.0 * vt.zoom),
-                Align2::LEFT_CENTER,
-                sd,
-                FontId::proportional((10.5 * vt.zoom).clamp(7.5, 22.0)),
-                colors.stereo_desc,
-            );
+            badge(area.right_bottom(), Align2::LEFT_CENTER, sd, colors.stereo_desc);
         }
     }
 }
 
 fn draw_reaction_arrow(
-    painter: &Painter,
+    surface: &dyn Surface,
     vt: &ViewTransform,
     arr: &crate::model::ReactionArrow,
+    style: &StructureStyle,
     colors: &CanvasColors,
 ) {
     let p1 = vt.world_to_screen(arr.x1, arr.y1);
@@ -889,65 +948,60 @@ fn draw_reaction_arrow(
 
     match arr.kind {
         ArrowKind::Forward => {
-            painter.line_segment([p1, p2], stroke);
-            painter.line_segment([p2, p2 - dir * head + norm * (head * 0.4)], stroke);
-            painter.line_segment([p2, p2 - dir * head - norm * (head * 0.4)], stroke);
+            surface.line_segment([p1, p2], stroke);
+            surface.line_segment([p2, p2 - dir * head + norm * (head * 0.4)], stroke);
+            surface.line_segment([p2, p2 - dir * head - norm * (head * 0.4)], stroke);
         }
         ArrowKind::Resonance => {
-            painter.line_segment([p1, p2], stroke);
-            painter.line_segment([p2, p2 - dir * head + norm * (head * 0.4)], stroke);
-            painter.line_segment([p2, p2 - dir * head - norm * (head * 0.4)], stroke);
-            painter.line_segment([p1, p1 + dir * head + norm * (head * 0.4)], stroke);
-            painter.line_segment([p1, p1 + dir * head - norm * (head * 0.4)], stroke);
+            surface.line_segment([p1, p2], stroke);
+            surface.line_segment([p2, p2 - dir * head + norm * (head * 0.4)], stroke);
+            surface.line_segment([p2, p2 - dir * head - norm * (head * 0.4)], stroke);
+            surface.line_segment([p1, p1 + dir * head + norm * (head * 0.4)], stroke);
+            surface.line_segment([p1, p1 + dir * head - norm * (head * 0.4)], stroke);
         }
         ArrowKind::Equilibrium => {
             let off = norm * (3.0 * vt.zoom);
-            painter.line_segment([p1 - off, p2 - off], stroke);
-            painter.line_segment([p2 - off, p2 - off - dir * head - norm * (head * 0.45)], stroke);
-            painter.line_segment([p1 + off, p2 + off], stroke);
-            painter.line_segment([p1 + off, p1 + off + dir * head + norm * (head * 0.45)], stroke);
+            surface.line_segment([p1 - off, p2 - off], stroke);
+            surface.line_segment([p2 - off, p2 - off - dir * head - norm * (head * 0.45)], stroke);
+            surface.line_segment([p1 + off, p2 + off], stroke);
+            surface.line_segment([p1 + off, p1 + off + dir * head + norm * (head * 0.45)], stroke);
         }
         ArrowKind::Retrosynthesis => {
             let off = norm * (3.0 * vt.zoom);
-            painter.line_segment([p1 - off, p2 - dir * (head * 0.5) - off], stroke);
-            painter.line_segment([p1 + off, p2 - dir * (head * 0.5) + off], stroke);
-            painter.line_segment([p2, p2 - dir * (head * 1.1) + norm * (head * 0.65)], stroke);
-            painter.line_segment([p2, p2 - dir * (head * 1.1) - norm * (head * 0.65)], stroke);
+            surface.line_segment([p1 - off, p2 - dir * (head * 0.5) - off], stroke);
+            surface.line_segment([p1 + off, p2 - dir * (head * 0.5) + off], stroke);
+            surface.line_segment([p2, p2 - dir * (head * 1.1) + norm * (head * 0.65)], stroke);
+            surface.line_segment([p2, p2 - dir * (head * 1.1) - norm * (head * 0.65)], stroke);
         }
     }
 
+    // Text goes on the upper and lower side whatever the direction of the arrow
+    let up = if norm.y > 0.0 { -norm } else { norm };
     let mid = p1 + d * 0.5;
-    let font = FontId::proportional((11.5 * vt.zoom).max(8.0));
-    if !arr.above_text.is_empty() {
-        painter.text(
-            mid - norm * (12.0 * vt.zoom),
-            Align2::CENTER_CENTER,
-            &arr.above_text,
-            font.clone(),
-            colors.ink,
-        );
-    }
-    if !arr.below_text.is_empty() {
-        painter.text(
-            mid + norm * (12.0 * vt.zoom),
-            Align2::CENTER_CENTER,
-            &arr.below_text,
-            font,
-            colors.ink,
-        );
+    let size = (style.font_size_px() * ANNOTATION_SCALE * vt.zoom).max(5.0);
+    for (text, side) in [(&arr.above_text, up), (&arr.below_text, -up)] {
+        // Clear the arrow by the extent of the text in that direction
+        let lines: Vec<&str> = text.lines().collect();
+        let half_height = size * (0.45 + 0.6 * lines.len().saturating_sub(1) as f32);
+        let half_width = lines
+            .iter()
+            .map(|l| TextLine::new(surface, l, size, false).width * 0.5)
+            .fold(0.0_f32, f32::max);
+        let reach = side.y.abs() * half_height + side.x.abs() * half_width + 7.0 * vt.zoom;
+        let mono = style.atom_font.is_monospace();
+        draw_text(surface, mid + side * reach, Align2::CENTER_CENTER, text, size, mono, colors.ink);
     }
 }
 
 fn draw_vector_object(
-    painter: &Painter,
+    surface: &dyn Surface,
     vt: &ViewTransform,
     obj: &DrawObject,
-    selected: bool,
     colors: &CanvasColors,
 ) {
     let p1 = vt.world_to_screen(obj.x1, obj.y1);
     let p2 = vt.world_to_screen(obj.x2, obj.y2);
-    let mut col = Color32::from_rgba_unmultiplied(obj.stroke[0], obj.stroke[1], obj.stroke[2], obj.stroke[3]);
+    let mut col = translucent(obj.stroke);
     // Invert near-black default strokes automatically on dark canvas so annotations remain visible
     if colors.is_dark_sheet && obj.stroke[0] < 45 && obj.stroke[1] < 45 && obj.stroke[2] < 45 {
         col = colors.ink;
@@ -955,79 +1009,42 @@ fn draw_vector_object(
     let stroke = Stroke::new((obj.stroke_width * vt.zoom).max(1.0), col);
     let fill = obj
         .fill
-        .map(|f| Color32::from_rgba_unmultiplied(f[0], f[1], f[2], f[3]));
+        .map_or(Color32::TRANSPARENT, translucent);
 
     let rect = Rect::from_two_pos(p1, p2);
     match obj.kind {
         DrawKind::Line => {
-            painter.line_segment([p1, p2], stroke);
+            surface.line_segment([p1, p2], stroke);
         }
         DrawKind::Arrow => {
-            painter.line_segment([p1, p2], stroke);
+            surface.line_segment([p1, p2], stroke);
             let d = p2 - p1;
             let len = d.length().max(1.0);
             let dir = d / len;
             let norm = Vec2::new(-dir.y, dir.x);
             let h = 9.0 * vt.zoom;
-            painter.line_segment([p2, p2 - dir * h + norm * (h * 0.45)], stroke);
-            painter.line_segment([p2, p2 - dir * h - norm * (h * 0.45)], stroke);
+            surface.line_segment([p2, p2 - dir * h + norm * (h * 0.45)], stroke);
+            surface.line_segment([p2, p2 - dir * h - norm * (h * 0.45)], stroke);
         }
-        DrawKind::Rectangle => {
-            if let Some(fc) = fill {
-                painter.rect_filled(rect, 0.0, fc);
-            }
-            painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Middle);
-        }
-        DrawKind::RoundedRect => {
-            let r = CornerRadius::same((10.0 * vt.zoom) as u8);
-            if let Some(fc) = fill {
-                painter.rect_filled(rect, r, fc);
-            }
-            painter.rect_stroke(rect, r, stroke, egui::StrokeKind::Middle);
-        }
+        DrawKind::Rectangle => surface.rect(rect, 0.0, fill, stroke),
+        DrawKind::RoundedRect => surface.rect(rect, 10.0 * vt.zoom, fill, stroke),
         DrawKind::Ellipse => {
-            let center = rect.center();
-            let rx = (rect.width() * 0.5).max(1.0);
-            let ry = (rect.height() * 0.5).max(1.0);
-            let pts: Vec<Pos2> = (0..40)
-                .map(|i| {
-                    let a = (i as f32) * std::f32::consts::TAU / 40.0;
-                    Pos2::new(center.x + rx * a.cos(), center.y + ry * a.sin())
-                })
-                .collect();
-            if let Some(fc) = fill {
-                painter.add(egui::Shape::convex_polygon(pts.clone(), fc, Stroke::NONE));
-            }
-            painter.add(egui::Shape::closed_line(pts, stroke));
+            let radius = (rect.size() * 0.5).max(Vec2::splat(1.0));
+            surface.ellipse(rect.center(), radius, fill, stroke);
         }
         DrawKind::Text => {
-            painter.text(
-                p1,
-                Align2::LEFT_TOP,
-                &obj.text,
-                FontId::proportional((obj.font_size * vt.zoom).max(8.0)),
-                col,
-            );
+            let size = (obj.font_size * vt.zoom).max(5.0);
+            draw_text(surface, p1, Align2::LEFT_TOP, &obj.text, size, false, col);
         }
         DrawKind::BracketBox => {
             let lip = 10.0 * vt.zoom;
-            painter.line_segment([Pos2::new(rect.left() + lip, rect.top()), rect.left_top()], stroke);
-            painter.line_segment([rect.left_top(), rect.left_bottom()], stroke);
-            painter.line_segment([rect.left_bottom(), Pos2::new(rect.left() + lip, rect.bottom())], stroke);
-            painter.line_segment([Pos2::new(rect.right() - lip, rect.top()), rect.right_top()], stroke);
-            painter.line_segment([rect.right_top(), rect.right_bottom()], stroke);
-            painter.line_segment([rect.right_bottom(), Pos2::new(rect.right() - lip, rect.bottom())], stroke);
+            surface.line_segment([Pos2::new(rect.left() + lip, rect.top()), rect.left_top()], stroke);
+            surface.line_segment([rect.left_top(), rect.left_bottom()], stroke);
+            surface.line_segment([rect.left_bottom(), Pos2::new(rect.left() + lip, rect.bottom())], stroke);
+            surface.line_segment([Pos2::new(rect.right() - lip, rect.top()), rect.right_top()], stroke);
+            surface.line_segment([rect.right_top(), rect.right_bottom()], stroke);
+            surface.line_segment([rect.right_bottom(), Pos2::new(rect.right() - lip, rect.bottom())], stroke);
         }
-    }
-
-    if selected {
-        let sel_r = rect.expand(3.0);
-        painter.rect_stroke(
-            sel_r,
-            1.0,
-            Stroke::new(1.0_f32, Color32::from_rgb(48, 114, 210)),
-            egui::StrokeKind::Outside,
-        );
     }
 }
 
@@ -1176,87 +1193,7 @@ pub fn render_style_preview(
         }
     }
 
-    // Rings for double-bond alignment & aromatic circles
-    let rings = find_small_rings(page);
-    let ring_centers: Vec<(Vec<u64>, Pos2)> = rings
-        .iter()
-        .filter_map(|r| {
-            let mut sx = 0.0;
-            let mut sy = 0.0;
-            let mut n = 0.0;
-            for &aid in r {
-                if let Some(a) = page.find_atom(aid) {
-                    sx += a.x;
-                    sy += a.y;
-                    n += 1.0;
-                }
-            }
-            if n > 0.0 {
-                Some((r.clone(), Pos2::new(sx / n, sy / n)))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    for (ring, center_w) in &ring_centers {
-        let has_arom_bond = (0..ring.len()).all(|i| {
-            let u = ring[i];
-            let v = ring[(i + 1) % ring.len()];
-            page.bonds.iter().any(|bd| {
-                ((bd.a == u && bd.b == v) || (bd.a == v && bd.b == u))
-                    && bd.order == BondOrder::Aromatic
-            })
-        });
-        if has_arom_bond || (style.show_aromatic_circles && is_ring_aromatic(page, ring)) {
-            let sc = vt.world_to_screen(center_w.x, center_w.y);
-            let avg_r = ring
-                .iter()
-                .filter_map(|&id| page.find_atom(id))
-                .map(|a| ((a.x - center_w.x).powi(2) + (a.y - center_w.y).powi(2)).sqrt())
-                .sum::<f32>()
-                / (ring.len().max(1) as f32);
-            let rad = avg_r * 0.62 * vt.zoom;
-            let ring_col = match style.color_scheme {
-                ColorScheme::Shapely => colors.shapely,
-                _ => colors.ink,
-            };
-            clipped.circle_stroke(
-                sc,
-                rad,
-                Stroke::new((style.wireframe_width_px() * 0.85 * vt.zoom).max(0.9), ring_col),
-            );
-        }
-    }
-
-    for bond in &page.bonds {
-        let (Some(a1), Some(a2)) = (page.find_atom(bond.a), page.find_atom(bond.b)) else {
-            continue;
-        };
-        let suppress_kekule_double = style.show_aromatic_circles
-            && bond.order == BondOrder::Double
-            && ring_centers.iter().any(|(r, _)| {
-                is_ring_aromatic(page, r) && r.contains(&bond.a) && r.contains(&bond.b)
-            });
-        draw_bond(
-            &clipped,
-            &vt,
-            bond,
-            a1,
-            a2,
-            style,
-            &ring_centers,
-            false,
-            false,
-            suppress_kekule_double,
-            None,
-            colors,
-        );
-    }
-
-    for atom in &page.atoms {
-        draw_atom(&clipped, &vt, page, atom, style, false, false, false, colors);
-    }
+    render_structures(&clipped, &vt, page, style, &RenderOverlay::content_only(false), colors);
 
     // Subtle 1-bond scale bar in the bottom-left corner of the large preview
     if show_scale_bar {

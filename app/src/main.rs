@@ -5,10 +5,14 @@ mod chemistry;
 mod chemistry_tests;
 mod data_loss;
 mod elements;
+mod export;
 mod formats;
 mod isotopes;
 mod model;
+mod recovery;
 mod render;
+mod scene;
+mod selection;
 mod storage;
 mod templates;
 mod theme;
@@ -24,6 +28,7 @@ struct LaunchArgs {
     theme_override: Option<UiThemeConfig>,
     open_theme_picker: bool,
     open_style_settings: bool,
+    file: Option<String>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
@@ -31,6 +36,7 @@ fn parse_launch_args() -> LaunchArgs {
     let mut theme_override = None;
     let mut open_theme_picker = false;
     let mut open_style_settings = false;
+    let mut file = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--screenshot" {
@@ -47,6 +53,8 @@ fn parse_launch_args() -> LaunchArgs {
             open_theme_picker = true;
         } else if arg == "--open-style-settings" {
             open_style_settings = true;
+        } else if !arg.starts_with('-') {
+            file = Some(arg);
         }
     }
     LaunchArgs {
@@ -54,6 +62,7 @@ fn parse_launch_args() -> LaunchArgs {
         theme_override,
         open_theme_picker,
         open_style_settings,
+        file,
     }
 }
 
@@ -92,18 +101,23 @@ fn main() -> eframe::Result<()> {
     let theme_override = launch.theme_override;
     let open_theme_picker = launch.open_theme_picker;
     let open_style_settings = launch.open_style_settings;
+    let file = launch.file;
 
     eframe::run_native(
         "CheMol",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(MolSketchApp::new(
+            let mut app = MolSketchApp::new(
                 cc,
                 screenshot_path,
                 theme_override,
                 open_theme_picker,
                 open_style_settings,
-            )))
+            );
+            if let Some(file) = file {
+                app.open_from_command_line(&file);
+            }
+            Ok(Box::new(app))
         }),
     )
 }

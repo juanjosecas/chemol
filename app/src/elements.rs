@@ -82,11 +82,6 @@ pub struct ElementInfo {
 }
 
 impl ElementInfo {
-    /// CPK display color (darkened slightly for white canvas readability)
-    pub fn canvas_color(&self) -> Color32 {
-        self.cpk_color
-    }
-
     /// Theme-aware CPK color: keeps classic CPK on light backgrounds and lifts luminance on dark surfaces.
     pub fn color_for_bg(&self, is_dark: bool, dark_ink: Color32) -> Color32 {
         if !is_dark {

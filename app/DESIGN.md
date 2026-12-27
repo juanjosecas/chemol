@@ -11,7 +11,7 @@ When a rule here and the code disagree, one of them is a bug. Update both in the
 3. **What you see is what you publish.** The canvas and every export must show the same drawing.
 4. **Own engine, few dependencies.** Chemistry code is written in Rust in this repository. A new dependency needs a reason that a modest amount of local code cannot meet.
 
-Principles 1 to 3 are goals that the current version does not fully meet; the roadmap lists the known gaps.
+Principles 1 and 2 are goals that the current version does not fully meet; the roadmap lists the known gaps.
 
 ## 2. Mass and composition
 
@@ -58,6 +58,7 @@ Isotope labels replace the element's mass with the isotopic mass from NIST (`iso
 - SMILES does not carry stereochemistry yet, in either direction. The application warns about it.
 - `data_loss.rs` lists what each format would drop. Saving with losses asks first and leaves the document marked as unsaved.
 - Files are written to a temporary file and then renamed (`storage.rs`).
+- Unsaved work is copied every 20 seconds to the `recovery` folder next to the preferences (`recovery.rs`) and offered after an unexpected exit. A normal exit deletes the copy.
 
 ## 5. Estimated properties
 
@@ -74,7 +75,7 @@ These are additive approximations from atom, bond and ring contributions in `che
 
 ## 6. Drawing defaults
 
-The canvas uses 3 px per pt at 100% zoom.
+The canvas uses 3 px per pt at 100% zoom, for lines and text alike.
 
 | Setting | Default | Reason |
 |---|---|---|
@@ -84,10 +85,30 @@ The canvas uses 3 px per pt at 100% zoom.
 | Line width | 2 px (0.67 pt) | Clear at 100% zoom |
 | Bold bond width | 2.2 pt; wedge end is 1.5 times wider | Wedges stay distinct from plain bonds |
 | Atom labels | 10 pt Arial | Common in journal guidelines |
+| Arrow and bracket text | 85% of the label size | Subordinate to the structures |
+| Atom numbers, map numbers and R/S | 60% of the label size | Readable without competing with labels |
 | Grid | 23 px | Half a bond length |
 | Zoom | 10% to 1400% | From full page to single-bond detail |
 
 Journal presets and author guidelines live in `model.rs`. Check them against the publisher's current instructions before submission.
+
+### Labels
+
+- The element symbol is centered on the atom; hydrogens, charge and isotope go around it.
+- Bonds stop at the label. Nothing is painted behind it, so transparent backgrounds stay clean.
+- Subscripts and superscripts are drawn as smaller shifted text, at 70% of the size.
+
+### Figures
+
+`render.rs` draws the page once, through the `Surface` trait of `scene.rs`. The canvas, the previews and the exports use that same code, so an object added there reaches every format.
+
+| Output | Method | Limits |
+|---|---|---|
+| SVG | Recorded primitives, at physical size | Text needs the font on the reader's system |
+| PDF | Own writer; one page for each page with content | Uses the standard Helvetica, Times, Courier and Symbol fonts without embedding them. Arial becomes Helvetica. Characters outside those fonts are an error |
+| PNG and clipboard image | egui shapes filled by a small rasterizer; 150 to 1200 dpi, optional transparency | Letters use the interface font, as on the canvas, not the font of the document style. 120 million pixels at most |
+
+Figures use the light sheet colors, omit editing marks, and are framed by the content plus the style margin.
 
 ## 7. Adding or changing a rule
 

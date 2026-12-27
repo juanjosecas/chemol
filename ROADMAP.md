@@ -2,7 +2,7 @@
 
 La sección 1 describe el estado de partida; las casillas de la sección 2 indican qué ya se resolvió.
 
-Estado de partida: v0.1.0, commit `6d2f959` (diciembre de 2026).
+Estado de partida: v0.1.0 (diciembre de 2026).
 
 CheMol se orienta principalmente a **investigación**, con **motor químico propio** y las dependencias mínimas.
 
@@ -85,14 +85,16 @@ Implementado en diciembre de 2026. Los tests están en `app/src/chemistry_tests.
 
 ### 0.2: figuras fieles y edición fluida
 
-- [ ] **L** Escena de dibujo única (líneas, polígonos, texto) que alimente el lienzo, SVG y PNG. Hoy son tres implementaciones separadas, y esa es la causa de F1 y F3
-- [ ] **M** Exportar PDF vectorial (con escritor propio) y PNG con DPI y fondo transparente
-- [ ] **M** Cortar, copiar, pegar y duplicar con `Ctrl+X/C/V/D` (F5)
-- [ ] **M** Pegar SMILES o MOL como estructura; copiar la figura como imagen
-- [ ] **M** Seleccionar, mover y borrar cualquier objeto; alinear y distribuir (F7)
-- [ ] **M** Autoguardado y recuperación tras un cierre inesperado (D7)
-- [ ] **S** Atajos sobre el átomo o enlace bajo el cursor (`N`, `O`, `1`, `2`, `3`)
-- [ ] **M** Dividir `app.rs` (6.826 líneas) en `ui/modals.rs`, `ui/panels.rs`, `ui/canvas_input.rs` y `commands.rs`, a medida que se toque cada parte
+- [x] **L** Escena de dibujo única (líneas, polígonos, texto) que alimente el lienzo, SVG y PNG. Antes eran tres implementaciones separadas, y esa era la causa de F1 y F3
+- [x] **M** Exportar PDF vectorial (con escritor propio) y PNG con DPI y fondo transparente
+- [x] **M** Cortar, copiar, pegar y duplicar con `Ctrl+X/C/V/D` (F5)
+- [x] **M** Pegar SMILES o MOL como estructura; copiar la figura como imagen
+- [x] **M** Seleccionar, mover y borrar cualquier objeto; alinear y distribuir (F7)
+- [x] **M** Autoguardado y recuperación tras un cierre inesperado (D7)
+- [x] **S** Atajos sobre el átomo o enlace bajo el cursor (`N`, `O`, `1`, `2`, `3`)
+- [x] **M** Dividir `app.rs` (6.826 líneas) en submódulos de `app/`: `commands`, `file_ops`, `menu_bar`, `panels`, `canvas_input`, `modals`, `widgets` y `tests`
+- [ ] **M** Usar en el lienzo y en PNG la tipografía elegida en el estilo; hoy usan la de la interfaz
+- [ ] **M** Incrustar las fuentes en el PDF, que algunas revistas exigen
 
 **Criterio de cierre:** un documento de referencia con todos los tipos de objeto se exporta a SVG, PDF y PNG sin omitir ninguno.
 

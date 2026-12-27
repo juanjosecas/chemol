@@ -6,7 +6,6 @@ pub const DOUBLE_BOND_SPACING: f32 = 6.5;
 pub const BOND_LINE_WIDTH: f32 = 2.0;
 /// Default atom label font size in pt
 pub const DEFAULT_ATOM_FONT_SIZE_PT: f32 = 10.0;
-pub const SCREEN_FONT_PX_PER_PT: f32 = 1.4;
 pub const DEFAULT_GRID_SPACING: f32 = 23.0;
 
 pub const VALENCE_MIN: u8 = 0;
@@ -609,7 +608,7 @@ impl StructureStyle {
     }
 
     pub fn font_size_px(&self) -> f32 {
-        (self.atom_font_size_pt * SCREEN_FONT_PX_PER_PT).clamp(8.5, 32.0)
+        (self.atom_font_size_pt * PT_TO_PX).clamp(12.0, 144.0)
     }
 
     pub fn margin_px(&self) -> f32 {
