@@ -54,6 +54,7 @@ cargo build --release
 ```
 
 The compiled executable will be at:
+
 - Linux/macOS: `app/target/release/chemol`
 - Windows: `app/target/release/chemol.exe`
 
