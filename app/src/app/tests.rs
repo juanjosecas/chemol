@@ -77,6 +77,7 @@ fn make_test_app(ctx: &Context) -> MolSketchApp {
         theme_dialog_open: false,
         guidelines_dialog_open: false,
         help_dialog_open: false,
+        about_open: false,
         editing_atom_id: None,
         atom_edit_label: String::new(),
         atom_edit_isotope: String::new(),

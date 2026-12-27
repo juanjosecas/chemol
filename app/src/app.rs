@@ -51,6 +51,7 @@ use crate::templates::{
 use crate::theme::{
     hex_color, DarkPalette, LightPalette, PaletteGroup, ThemePalette, UiThemeConfig, UiThemeMode,
 };
+use crate::ui::about;
 use crate::ui::recovery_prompt::{recovery_dialog, RecoveryChoice};
 use crate::ui::save_prompts::{loss_dialog, notice_dialog, LossChoice};
 use crate::ui::validation::validation_window;
@@ -227,6 +228,7 @@ pub struct MolSketchApp {
     theme_dialog_open: bool,
     guidelines_dialog_open: bool,
     help_dialog_open: bool,
+    about_open: bool,
     editing_atom_id: Option<u64>,
     atom_edit_label: String,
     atom_edit_isotope: String,
@@ -564,6 +566,7 @@ impl MolSketchApp {
             theme_dialog_open: open_theme_picker,
             guidelines_dialog_open: false,
             help_dialog_open: false,
+            about_open: false,
             editing_atom_id: None,
             atom_edit_label: String::new(),
             atom_edit_isotope: String::new(),

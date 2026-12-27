@@ -6,6 +6,9 @@ impl MolSketchApp {
     pub(super) fn draw_modals(&mut self, ctx: &Context) {
         self.draw_recovery_prompt(ctx);
         self.draw_validation(ctx);
+        if self.about_open {
+            about::about_window(ctx, &mut self.about_open);
+        }
         let theme = self.theme_palette();
 
         // 0. Interface Theme & Palettes Modal

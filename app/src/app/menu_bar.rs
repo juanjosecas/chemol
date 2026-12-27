@@ -15,6 +15,7 @@ impl MolSketchApp {
             )
             .show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
+                    about::icon(ui, 18.0);
                     ui.menu_button("File", |ui| {
                         if ui
                             .button("New Document   Ctrl+N")
@@ -646,6 +647,10 @@ impl MolSketchApp {
                     ui.menu_button("Help", |ui| {
                         if ui.button("Keyboard Shortcuts & Guide").clicked() {
                             self.help_dialog_open = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("About CheMol").clicked() {
+                            self.open_about();
                             ui.close_menu();
                         }
                     });

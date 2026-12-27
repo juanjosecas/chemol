@@ -205,6 +205,10 @@ impl MolSketchApp {
         self.validation_open = open;
     }
 
+    pub fn open_about(&mut self) {
+        self.about_open = true;
+    }
+
     /// Select what a problem is about and bring it to the middle of the canvas.
     pub(super) fn go_to(&mut self, issue: &Issue) {
         self.selected_objects.clear();

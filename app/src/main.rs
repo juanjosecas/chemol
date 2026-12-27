@@ -35,6 +35,7 @@ struct LaunchArgs {
     theme_override: Option<UiThemeConfig>,
     open_theme_picker: bool,
     open_style_settings: bool,
+    open_about: bool,
     file: Option<String>,
 }
 
@@ -43,6 +44,7 @@ fn parse_launch_args() -> LaunchArgs {
     let mut theme_override = None;
     let mut open_theme_picker = false;
     let mut open_style_settings = false;
+    let mut open_about = false;
     let mut file = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -60,6 +62,8 @@ fn parse_launch_args() -> LaunchArgs {
             open_theme_picker = true;
         } else if arg == "--open-style-settings" {
             open_style_settings = true;
+        } else if arg == "--open-about" {
+            open_about = true;
         } else if !arg.starts_with('-') {
             file = Some(arg);
         }
@@ -69,6 +73,7 @@ fn parse_launch_args() -> LaunchArgs {
         theme_override,
         open_theme_picker,
         open_style_settings,
+        open_about,
         file,
     }
 }
@@ -80,7 +85,12 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("CheMol — Chemical Structure Editor")
         .with_inner_size([1240.0, 780.0])
-        .with_min_inner_size([900.0, 600.0]);
+        .with_min_inner_size([900.0, 600.0])
+        // Wayland takes the icon from chemol.desktop, matched by this name
+        .with_app_id("chemol");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(ui::about::ICON_PNG) {
+        viewport = viewport.with_icon(icon);
+    }
 
     if is_screenshot {
         viewport = viewport.with_active(false);
@@ -108,6 +118,7 @@ fn main() -> eframe::Result<()> {
     let theme_override = launch.theme_override;
     let open_theme_picker = launch.open_theme_picker;
     let open_style_settings = launch.open_style_settings;
+    let open_about = launch.open_about;
     let file = launch.file;
 
     eframe::run_native(
@@ -121,6 +132,9 @@ fn main() -> eframe::Result<()> {
                 open_theme_picker,
                 open_style_settings,
             );
+            if open_about {
+                app.open_about();
+            }
             if let Some(file) = file {
                 app.open_from_command_line(&file);
             }

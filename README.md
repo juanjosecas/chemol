@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.png" width="128" alt="CheMol logo"></p>
+
 # CheMol
 
 **CheMol** is a native desktop chemical structure and reaction-scheme editor built in **Rust** with **egui / eframe (`0.31`)**.
@@ -112,6 +114,7 @@ See [AGENTS.md](AGENTS.md) for detailed architecture notes and development conve
 ```text
 .
 ├── AGENTS.md              # Architecture guide and coding conventions
+├── assets/                # Logo (original and transparent) and program icon
 ├── LICENSE                # Apache License 2.0
 ├── README.md              # Project overview and usage guide
 ├── ROADMAP.md             # Known issues and planned work (Spanish)
