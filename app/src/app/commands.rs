@@ -205,6 +205,49 @@ impl MolSketchApp {
         self.validation_open = open;
     }
 
+    pub(super) fn run_iupac_nomenclature(&mut self) {
+        let outcome = crate::nomenclature::generate_iupac_name_for_page(
+            self.doc.page(),
+            &self.selected_atoms,
+        );
+        self.status_msg = match &outcome {
+            Ok(res) => format!("IUPAC name: {}", res.name),
+            Err(err) => format!("IUPAC nomenclature: {}", err),
+        };
+        self.iupac_outcome = Some(outcome);
+        self.iupac_dialog_open = true;
+    }
+
+    pub(super) fn draw_iupac_dialog(&mut self, ctx: &Context) {
+        if !self.iupac_dialog_open {
+            return;
+        }
+        let theme = self.theme_palette();
+        let mut open = true;
+        let action = crate::ui::iupac::iupac_window(
+            ctx,
+            &mut open,
+            self.iupac_outcome.as_ref(),
+            &theme,
+        );
+        self.iupac_dialog_open = open;
+        if let Some(act) = action {
+            match act {
+                crate::ui::iupac::IupacAction::CopyName(name) => {
+                    ctx.copy_text(name.clone());
+                    self.status_msg = format!("Copied IUPAC name: {name}");
+                }
+                crate::ui::iupac::IupacAction::CopySmiles(smi) => {
+                    ctx.copy_text(smi.clone());
+                    self.status_msg = format!("Copied SMILES: {smi}");
+                }
+                crate::ui::iupac::IupacAction::Regenerate => {
+                    self.run_iupac_nomenclature();
+                }
+            }
+        }
+    }
+
     pub fn open_about(&mut self) {
         self.about_open = true;
     }

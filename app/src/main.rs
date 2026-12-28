@@ -14,6 +14,7 @@ mod graph;
 mod isotopes;
 mod layout;
 mod model;
+mod nomenclature;
 mod recovery;
 mod render;
 mod scene;

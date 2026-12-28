@@ -188,6 +188,8 @@ pub struct MolSketchApp {
     /// State of each page when its stereodescriptors were last worked out.
     labelled_pages: Vec<u64>,
     validation_open: bool,
+    iupac_dialog_open: bool,
+    iupac_outcome: Option<Result<crate::nomenclature::IupacResult, crate::nomenclature::NomenclatureError>>,
     recovery: Option<Recovery>,
     /// Unsaved work left by an earlier unexpected exit.
     leftover_copies: Vec<PathBuf>,
@@ -531,6 +533,8 @@ impl MolSketchApp {
             derived: None,
             labelled_pages: Vec::new(),
             validation_open: false,
+            iupac_dialog_open: false,
+            iupac_outcome: None,
             recovery,
             leftover_copies,
             continuous_anchor: None,

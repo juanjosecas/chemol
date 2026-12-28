@@ -593,9 +593,127 @@ dependencies = [
 ]
 
 [[package]]
+name = "chematic-chem"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74311bc12a456068bb366aac30b4a88f64dce0b3121783922ea0584d901fc83b"
+dependencies = [
+ "chematic-cip",
+ "chematic-core",
+ "chematic-fp",
+ "chematic-iupac",
+ "chematic-perception",
+ "chematic-smarts",
+ "chematic-smiles",
+ "rustc-hash 2.1.5",
+ "smallvec",
+]
+
+[[package]]
+name = "chematic-cip"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45e073e3b84eaa4ad402e9736cd7875dbe01bbaee6fc30aee4b827b12277f020"
+dependencies = [
+ "chematic-core",
+ "chematic-perception",
+ "rustc-hash 2.1.5",
+ "smallvec",
+]
+
+[[package]]
+name = "chematic-core"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cceec702a5948dfeee635af63995727736741ffb72072a318f15d5da567cd32"
+
+[[package]]
+name = "chematic-fp"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "483ad41a39147fbba3bbb1339f630c9896b0b490be8fa55849d5059fa364cfb2"
+dependencies = [
+ "chematic-cip",
+ "chematic-core",
+ "chematic-perception",
+ "chematic-rxn",
+ "chematic-smarts",
+ "chematic-smiles",
+ "fearless_simd",
+ "rayon",
+ "rustc-hash 2.1.5",
+ "serde",
+ "smallvec",
+]
+
+[[package]]
+name = "chematic-iupac"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3935a705d15eade9bd35d7d62a9896e110b3e64355dcbac99c917b1e7c11757"
+dependencies = [
+ "chematic-core",
+ "chematic-perception",
+ "chematic-smiles",
+ "regex-lite",
+]
+
+[[package]]
+name = "chematic-perception"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74630e4ccbf7101f18c09f7d9cda3d3b5e5a630d7e94fea1206f427af9c17110"
+dependencies = [
+ "chematic-core",
+ "rustc-hash 2.1.5",
+ "smallvec",
+]
+
+[[package]]
+name = "chematic-rxn"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fdb89f4fdb2f6c1f831f4d1c87615bad0f82c94adaf4b238dfe6151a5177e9d"
+dependencies = [
+ "chematic-core",
+ "chematic-perception",
+ "chematic-smarts",
+ "chematic-smiles",
+ "rustc-hash 2.1.5",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "chematic-smarts"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2439efc9e7bd1c75f29250815ab7adc008e0c4afd267c9927acbfc1b9064ecde"
+dependencies = [
+ "chematic-core",
+ "chematic-perception",
+ "rustc-hash 2.1.5",
+ "web-time",
+]
+
+[[package]]
+name = "chematic-smiles"
+version = "1.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccaed810a2bb52badcd0bef3f1294b5c036f2b9bf2d50125b6325aa84022c14a"
+dependencies = [
+ "chematic-core",
+ "chematic-perception",
+ "smallvec",
+]
+
+[[package]]
 name = "chemol"
 version = "0.1.0"
 dependencies = [
+ "chematic-chem",
+ "chematic-iupac",
+ "chematic-smiles",
  "eframe",
  "egui",
  "image",
@@ -687,6 +805,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
 ]
 
 [[package]]
@@ -905,6 +1042,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
 name = "emath"
 version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1026,6 +1169,12 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
+
+[[package]]
+name = "fearless_simd"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a847f35d37ef14f89ccd8028d7d98a43a59d3c9bfae690ca7a8a95a5937ff9b5"
 
 [[package]]
 name = "find-msvc-tools"
@@ -2433,6 +2582,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2458,6 +2627,12 @@ checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "renderdoc-sys"
@@ -2939,9 +3114,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.55.0"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "pin-project-lite",
 ]

@@ -6,6 +6,7 @@ impl MolSketchApp {
     pub(super) fn draw_modals(&mut self, ctx: &Context) {
         self.draw_recovery_prompt(ctx);
         self.draw_validation(ctx);
+        self.draw_iupac_dialog(ctx);
         if self.about_open {
             about::about_window(ctx, &mut self.about_open);
         }

@@ -42,6 +42,8 @@ fn make_test_app(ctx: &Context) -> MolSketchApp {
         derived: None,
         labelled_pages: Vec::new(),
         validation_open: false,
+        iupac_dialog_open: false,
+        iupac_outcome: None,
         recovery: None,
         leftover_copies: Vec::new(),
         continuous_anchor: None,
@@ -538,4 +540,33 @@ fn descriptors_follow_the_drawing_while_shown() {
     }
     app.refresh_descriptors();
     assert_ne!(app.doc.page().atoms[1].stereo_descriptor.clone().unwrap(), first);
+}
+
+#[test]
+fn iupac_nomenclature_dialog_handles_blank_and_drawn_molecules() {
+    let ctx = Context::default();
+    let mut app = make_test_app(&ctx);
+
+    // Blank page reports EmptyDocument without mutating state
+    app.run_iupac_nomenclature();
+    assert!(app.iupac_dialog_open);
+    assert!(matches!(
+        app.iupac_outcome,
+        Some(Err(crate::nomenclature::NomenclatureError::EmptyDocument))
+    ));
+    let _ = ctx.run(Default::default(), |ctx| app.draw_iupac_dialog(ctx));
+
+    // Drawn molecule generates name and leaves page intact
+    import_smiles(app.doc.page_mut(), "CCO", 400.0, 300.0, 46.0).unwrap();
+    let before_atoms = app.doc.page().atoms.len();
+    let before_bonds = app.doc.page().bonds.len();
+    app.run_iupac_nomenclature();
+    assert!(app.iupac_dialog_open);
+    match &app.iupac_outcome {
+        Some(Ok(res)) => assert_eq!(res.name, "ethanol"),
+        other => panic!("unexpected IUPAC outcome: {other:?}"),
+    }
+    assert_eq!(app.doc.page().atoms.len(), before_atoms);
+    assert_eq!(app.doc.page().bonds.len(), before_bonds);
+    let _ = ctx.run(Default::default(), |ctx| app.draw_iupac_dialog(ctx));
 }

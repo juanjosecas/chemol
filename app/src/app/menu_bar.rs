@@ -607,6 +607,13 @@ impl MolSketchApp {
                             self.validation_open = true;
                             ui.close_menu();
                         }
+                        if ui.button("Generate IUPAC Name...")
+                            .on_hover_text("Generate systematic IUPAC name for the active or selected molecule (offline)")
+                            .clicked()
+                        {
+                            self.run_iupac_nomenclature();
+                            ui.close_menu();
+                        }
                         if ui.button("Copy Molecular Formula").clicked() {
                             let p = calculate_properties(self.doc.page(), &self.selected_atoms);
                             ctx.copy_text(p.formula_plain.clone());

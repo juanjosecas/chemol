@@ -18,6 +18,7 @@ It is aimed mainly at research use. Its workflow is inspired by classic desktop 
   - `app/Cargo.toml` — Dependencies: `eframe 0.31`, `egui 0.31`, `serde` + `serde_json`, `image 0.25` (PNG only). Crate name: `chemol`.
   - `app/src/main.rs` — Entry point, CLI flag parsing (`--screenshot`, `--theme`, `--open-theme-picker`, `--open-style-settings`), and `eframe` viewport setup.
   - `app/src/model.rs` — Core data model: `Document`, `Page`, `Atom`, `Bond`, `ReactionArrow`, `ReactionPlus`, `PolymerBracket`, `DrawObject`, `StructureStyle`, `PublisherGuideline`, `DisplayPreferences`.
+  - `app/src/nomenclature.rs` — Offline IUPAC nomenclature adapter (`generate_iupac_name`, `generate_iupac_name_for_page`) wrapping `chematic-chem` / `chematic-iupac` `1.3.16` (`MIT OR Apache-2.0`), with explicit validation and `cargo test nomenclature` unit tests.
   - `app/src/elements.rs` — Periodic table (`ElementInfo`, `ElementCategory`, `lookup_element`, `lookup_by_z`) with IUPAC atomic weights and default valences.
   - `app/src/chemistry.rs` — Valence and implicit hydrogen rules, aromaticity conversion, molecular properties (formula, exact mass, ion *m/z*, elemental %, estimated physicochemical properties), 2D clean, 3D optimization/rotation, tautomers, renumbering, flips, and transforms.
   - `app/src/graph.rs` — Molecular graph with adjacency, smallest set of smallest rings, and the aromaticity model for SMILES and CIP.
