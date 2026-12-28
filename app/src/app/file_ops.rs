@@ -448,9 +448,9 @@ impl MolSketchApp {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             PendingAction::NewDocument => {
-                let style = self.doc.style.clone();
                 self.doc = Document::new();
-                self.doc.style = style;
+                self.doc.style = self.global_default_style.clone();
+                self.doc.canvas_size = self.global_default_canvas_size;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.selected_atoms.clear();

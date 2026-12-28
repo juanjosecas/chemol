@@ -10,10 +10,11 @@ impl MolSketchApp {
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 if !self.initialized_view && rect.width() > 50.0 && rect.height() > 50.0 {
-                    // Center the 820x560 page inside the central canvas
+                    // Center the active canvas sheet inside the central viewport
+                    let (cw, ch) = self.doc.canvas_size.world_size();
                     self.pan = Vec2::new(
-                        (rect.width() - 820.0 * self.zoom) * 0.5,
-                        (rect.height() - 560.0 * self.zoom) * 0.5,
+                        (rect.width() - cw * self.zoom) * 0.5,
+                        (rect.height() - ch * self.zoom) * 0.5,
                     );
                     self.initialized_view = true;
                 }
@@ -168,6 +169,7 @@ impl MolSketchApp {
                     preview_draw: preview_draw_owned.as_ref(),
                     show_grid: self.show_grid,
                     ball_and_stick_3d: self.ball_and_stick_3d,
+                    canvas_size: self.doc.canvas_size,
                 };
                 render_canvas(
                     &painter,

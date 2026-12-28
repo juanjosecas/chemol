@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::{PageOrientation, PaperPreset};
 
 fn make_test_app(ctx: &Context) -> MolSketchApp {
     let ui_theme = UiThemeConfig::default();
@@ -67,14 +68,19 @@ fn make_test_app(ctx: &Context) -> MolSketchApp {
         mol_buffer: String::new(),
         mol_error: None,
         style_dialog_open: true,
-        style_draft: initial_style,
+        style_draft: initial_style.clone(),
         style_preset_selection: initial_style_name,
         style_preview_use_current_page: false,
         style_preview_true_scale: true,
         user_styles: Vec::new(),
+        global_default_style: initial_style,
+        global_default_canvas_size: CanvasSize::default(),
         rescale_on_style_apply: true,
         save_style_dialog_open: false,
         save_style_name_input: "My Journal Style".into(),
+        canvas_size_dialog_open: false,
+        canvas_size_draft: CanvasSize::default(),
+        canvas_size_unit: DocumentUnit::Cm,
         prefs_dialog_open: false,
         theme_dialog_open: false,
         guidelines_dialog_open: false,
@@ -569,4 +575,39 @@ fn iupac_nomenclature_dialog_handles_blank_and_drawn_molecules() {
     assert_eq!(app.doc.page().atoms.len(), before_atoms);
     assert_eq!(app.doc.page().bonds.len(), before_bonds);
     let _ = ctx.run(Default::default(), |ctx| app.draw_iupac_dialog(ctx));
+}
+
+#[test]
+fn global_default_style_and_canvas_size_presets_work() {
+    let ctx = Context::default();
+    let mut app = make_test_app(&ctx);
+
+    // Verify standard paper presets and orientations
+    let a4_p = CanvasSize::from_preset(PaperPreset::A4, PageOrientation::Portrait);
+    let a4_l = CanvasSize::from_preset(PaperPreset::A4, PageOrientation::Landscape);
+    assert!(a4_p.world_size().0 < a4_p.world_size().1);
+    assert_eq!(a4_p.world_size().0, a4_l.world_size().1);
+    assert_eq!(a4_p.world_size().1, a4_l.world_size().0);
+
+    let letter = CanvasSize::from_preset(PaperPreset::Letter, PageOrientation::Portrait);
+    let legal = CanvasSize::from_preset(PaperPreset::Legal, PageOrientation::Portrait);
+    assert_eq!(letter.size_pt().0, 8.5 * 72.0);
+    assert_eq!(letter.size_pt().1, 11.0 * 72.0);
+    assert_eq!(legal.size_pt().1, 14.0 * 72.0);
+
+    // Set global default style and canvas size, then create a new document
+    let mut custom_style = StructureStyle::default_style();
+    custom_style.name = "Global ACS".into();
+    app.global_default_style = custom_style;
+    app.global_default_canvas_size = a4_p;
+    app.save_display_options();
+
+    app.execute_pending_action(PendingAction::NewDocument, &ctx);
+    assert_eq!(app.doc.style.name, "Global ACS");
+    assert_eq!(app.doc.canvas_size.preset, PaperPreset::A4);
+
+    // Headless UI smoke test for Page & Canvas Size dialog
+    app.open_canvas_size_dialog();
+    assert!(app.canvas_size_dialog_open);
+    let _ = ctx.run(Default::default(), |ctx| app.draw_canvas_size_dialog(ctx));
 }

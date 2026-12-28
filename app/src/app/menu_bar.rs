@@ -252,6 +252,14 @@ impl MolSketchApp {
                             }
                         });
                         if ui
+                            .button("Page & Canvas Size...")
+                            .on_hover_text("Choose paper/canvas size (A4, Letter, Legal, Custom) and orientation")
+                            .clicked()
+                        {
+                            self.open_canvas_size_dialog();
+                            ui.close_menu();
+                        }
+                        if ui
                             .button("Publisher Figure Guidelines...")
                             .on_hover_text("View author formatting guidelines for ACS, RSC, Elsevier, Wiley, and Nature")
                             .clicked()
@@ -459,6 +467,15 @@ impl MolSketchApp {
                         {
                             let idx = self.doc.active_page;
                             self.request_action(PendingAction::DeletePage(idx), ctx);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .button("Canvas Size...")
+                            .on_hover_text("Choose paper/canvas size (A4, Letter, Legal, Custom) and orientation")
+                            .clicked()
+                        {
+                            self.open_canvas_size_dialog();
                             ui.close_menu();
                         }
                     });

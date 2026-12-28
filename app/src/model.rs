@@ -885,9 +885,121 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaperPreset {
+    DefaultCompact,
+    A4,
+    Letter,
+    Legal,
+    Custom,
+}
+
+impl PaperPreset {
+    pub const ALL: &'static [PaperPreset] = &[
+        Self::DefaultCompact,
+        Self::A4,
+        Self::Letter,
+        Self::Legal,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DefaultCompact => "Default (Compact 820×560 px)",
+            Self::A4 => "A4 (210 × 297 mm)",
+            Self::Letter => "Letter / Carta (8.5 × 11 in)",
+            Self::Legal => "Legal (8.5 × 14 in)",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Base (portrait) dimensions in PostScript points (1 pt = 1/72 in).
+    pub fn base_pt(self) -> (f32, f32) {
+        match self {
+            Self::DefaultCompact => (820.0 / PT_TO_PX, 560.0 / PT_TO_PX),
+            Self::A4 => (21.0 * PT_PER_CM, 29.7 * PT_PER_CM),
+            Self::Letter => (8.5 * PT_PER_INCH, 11.0 * PT_PER_INCH),
+            Self::Legal => (8.5 * PT_PER_INCH, 14.0 * PT_PER_INCH),
+            Self::Custom => (21.0 * PT_PER_CM, 29.7 * PT_PER_CM),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageOrientation {
+    Portrait,
+    Landscape,
+}
+
+impl PageOrientation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Portrait => "Portrait (Vertical)",
+            Self::Landscape => "Landscape (Horizontal)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CanvasSize {
+    pub preset: PaperPreset,
+    pub orientation: PageOrientation,
+    pub custom_width_pt: f32,
+    pub custom_height_pt: f32,
+}
+
+impl Default for CanvasSize {
+    fn default() -> Self {
+        let (w_pt, h_pt) = PaperPreset::DefaultCompact.base_pt();
+        Self {
+            preset: PaperPreset::DefaultCompact,
+            orientation: PageOrientation::Landscape,
+            custom_width_pt: w_pt,
+            custom_height_pt: h_pt,
+        }
+    }
+}
+
+impl CanvasSize {
+    pub fn from_preset(preset: PaperPreset, orientation: PageOrientation) -> Self {
+        let (w, h) = preset.base_pt();
+        Self {
+            preset,
+            orientation,
+            custom_width_pt: w,
+            custom_height_pt: h,
+        }
+    }
+
+    pub fn size_pt(self) -> (f32, f32) {
+        if self.preset == PaperPreset::DefaultCompact {
+            return PaperPreset::DefaultCompact.base_pt();
+        }
+        let (bw, bh) = if self.preset == PaperPreset::Custom {
+            (
+                self.custom_width_pt.clamp(72.0, 6000.0),
+                self.custom_height_pt.clamp(72.0, 6000.0),
+            )
+        } else {
+            self.preset.base_pt()
+        };
+        match self.orientation {
+            PageOrientation::Portrait => (bw.min(bh), bw.max(bh)),
+            PageOrientation::Landscape => (bw.max(bh), bw.min(bh)),
+        }
+    }
+
+    pub fn world_size(self) -> (f32, f32) {
+        let (w_pt, h_pt) = self.size_pt();
+        (w_pt * PT_TO_PX, h_pt * PT_TO_PX)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DisplayPreferences {
     pub default_style: StructureStyle,
+    #[serde(default)]
+    pub default_canvas_size: CanvasSize,
     pub user_styles: Vec<StructureStyle>,
     pub show_grid: bool,
     pub snap_grid: bool,
@@ -910,6 +1022,7 @@ impl Default for DisplayPreferences {
     fn default() -> Self {
         Self {
             default_style: StructureStyle::default_style(),
+            default_canvas_size: CanvasSize::default(),
             user_styles: Vec::new(),
             show_grid: false,
             snap_grid: false,
@@ -1086,6 +1199,8 @@ pub struct Document {
     pub pages: Vec<Page>,
     pub active_page: usize,
     pub style: StructureStyle,
+    #[serde(default)]
+    pub canvas_size: CanvasSize,
 }
 
 impl Page {
@@ -1110,6 +1225,7 @@ impl Document {
             pages: vec![Page::new("Page 1")],
             active_page: 0,
             style: StructureStyle::default(),
+            canvas_size: CanvasSize::default(),
         }
     }
 

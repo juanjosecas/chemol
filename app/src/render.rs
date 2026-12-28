@@ -10,9 +10,9 @@ use crate::chemistry::{
 use crate::elements::lookup_element;
 use crate::graph::find_rings;
 use crate::model::{
-    ArrowKind, Atom, Bond, BondOrder, BondStereo, CarbonLabelMode, ColorScheme, DoubleBondAlign,
-    DrawKind, DrawObject, HydrogenPos, ImplicitHMode, Page, RadicalKind, StructureStyle,
-    DEFAULT_GRID_SPACING,
+    ArrowKind, Atom, Bond, BondOrder, BondStereo, CanvasSize, CarbonLabelMode, ColorScheme,
+    DoubleBondAlign, DrawKind, DrawObject, HydrogenPos, ImplicitHMode, Page, RadicalKind,
+    StructureStyle, DEFAULT_GRID_SPACING,
 };
 use crate::scene::{clip_segment, draw_text, translucent, Surface, TextLine};
 use crate::selection::objects;
@@ -56,6 +56,7 @@ pub struct RenderOverlay<'a> {
     pub preview_draw: Option<&'a DrawObject>,
     pub show_grid: bool,
     pub ball_and_stick_3d: bool,
+    pub canvas_size: CanvasSize,
 }
 
 static NOTHING_SELECTED: LazyLock<HashSet<u64>> = LazyLock::new(HashSet::new);
@@ -77,6 +78,7 @@ impl RenderOverlay<'static> {
             preview_draw: None,
             show_grid: false,
             ball_and_stick_3d,
+            canvas_size: CanvasSize::default(),
         }
     }
 }
@@ -105,9 +107,10 @@ pub fn render_canvas(
     // Desk backdrop
     painter.rect_filled(canvas_rect, 0.0, colors.desk_bg);
 
-    // Document sheet centered in world coordinates (0..820 x 0..560)
+    // Document sheet centered in world coordinates (0..cw x 0..ch)
+    let (cw, ch) = overlay.canvas_size.world_size();
     let p_tl = vt.world_to_screen(0.0, 0.0);
-    let p_br = vt.world_to_screen(820.0, 560.0);
+    let p_br = vt.world_to_screen(cw, ch);
     let sheet = Rect::from_two_pos(p_tl, p_br);
 
     // Soft multi-layer elevation shadow under paper sheet
@@ -159,9 +162,9 @@ pub fn render_canvas(
         let step = DEFAULT_GRID_SPACING;
         let dot_color = colors.grid_dot;
         let mut x = step;
-        while x < 820.0 {
+        while x < cw {
             let mut y = step;
-            while y < 560.0 {
+            while y < ch {
                 let sp = vt.world_to_screen(x, y);
                 if canvas_rect.contains(sp) {
                     painter.circle_filled(sp, (1.1 * vt.zoom).clamp(0.8, 2.0), dot_color);

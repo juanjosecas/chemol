@@ -248,6 +248,57 @@ impl MolSketchApp {
         }
     }
 
+    pub(super) fn open_canvas_size_dialog(&mut self) {
+        self.canvas_size_draft = self.doc.canvas_size;
+        self.canvas_size_dialog_open = true;
+    }
+
+    pub(super) fn draw_canvas_size_dialog(&mut self, ctx: &Context) {
+        if !self.canvas_size_dialog_open {
+            return;
+        }
+        let theme = self.theme_palette();
+        let mut open = true;
+        let action = crate::ui::canvas_size::canvas_size_window(
+            ctx,
+            &mut open,
+            &mut self.canvas_size_draft,
+            &mut self.canvas_size_unit,
+            &theme,
+        );
+        self.canvas_size_dialog_open = open;
+        if let Some(act) = action {
+            match act {
+                crate::ui::canvas_size::CanvasSizeAction::ApplyToDocument => {
+                    self.push_undo();
+                    self.doc.canvas_size = self.canvas_size_draft;
+                    self.dirty = true;
+                    self.initialized_view = false;
+                    self.canvas_size_dialog_open = false;
+                    self.status_msg = format!(
+                        "Canvas size set to {}",
+                        self.doc.canvas_size.preset.label()
+                    );
+                }
+                crate::ui::canvas_size::CanvasSizeAction::SetAsGlobalDefault => {
+                    self.global_default_canvas_size = self.canvas_size_draft;
+                    self.doc.canvas_size = self.canvas_size_draft;
+                    self.dirty = true;
+                    self.initialized_view = false;
+                    self.save_display_options();
+                    self.canvas_size_dialog_open = false;
+                    self.status_msg = format!(
+                        "Global default canvas size set to {}",
+                        self.global_default_canvas_size.preset.label()
+                    );
+                }
+                crate::ui::canvas_size::CanvasSizeAction::Cancel => {
+                    self.canvas_size_dialog_open = false;
+                }
+            }
+        }
+    }
+
     pub fn open_about(&mut self) {
         self.about_open = true;
     }

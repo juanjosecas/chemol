@@ -7,6 +7,7 @@ impl MolSketchApp {
         self.draw_recovery_prompt(ctx);
         self.draw_validation(ctx);
         self.draw_iupac_dialog(ctx);
+        self.draw_canvas_size_dialog(ctx);
         if self.about_open {
             about::about_window(ctx, &mut self.about_open);
         }
@@ -1320,6 +1321,18 @@ impl MolSketchApp {
                             };
                             open_save_style = true;
                         }
+                        if ui
+                            .button("Set as Global Default")
+                            .on_hover_text("Save this style as the global default for all new documents and future sessions")
+                            .clicked()
+                        {
+                            self.global_default_style = self.style_draft.clone();
+                            self.save_display_options();
+                            self.status_msg = format!(
+                                "Global default style set to '{}'",
+                                self.global_default_style.name
+                            );
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .button("Cancel")
@@ -1509,6 +1522,16 @@ impl MolSketchApp {
                     .on_hover_text("Ask for confirmation when closing CheMol even if there are no unsaved changes (unsaved changes always prompt)");
 
                     ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Global Default Style: '{}'  |  Default Canvas: {}",
+                            self.global_default_style.name,
+                            self.global_default_canvas_size.preset.label()
+                        ))
+                        .small()
+                        .color(theme.on_surface_muted),
+                    );
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui
                             .button("Document Style Settings...")
@@ -1516,6 +1539,13 @@ impl MolSketchApp {
                             .clicked()
                         {
                             open_doc_style = true;
+                        }
+                        if ui
+                            .button("Page & Canvas Size...")
+                            .on_hover_text("Configure paper/canvas preset (A4, Letter, Legal, Custom)")
+                            .clicked()
+                        {
+                            self.open_canvas_size_dialog();
                         }
                         if ui
                             .button("Save Display Options")

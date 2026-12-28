@@ -31,11 +31,12 @@ use crate::formats::{
 };
 use crate::isotopes::Peak;
 use crate::model::{
-    AppMode, ArrowKind, AtomFontType, BondOrder, BondStereo, CarbonLabelMode, ColorScheme,
-    DisplayPreferences, Document, DocumentUnit, DrawKind, DrawObject, HydrogenPos, ImplicitHMode,
-    NumberingStyle, Page, PolymerBracket, RadicalKind, ReactionArrow, ReactionPlus, StructureStyle,
-    BOND_ANGLE_SNAP_DEG, CHARGE_MAX, CHARGE_MIN, DEFAULT_GRID_SPACING, ISOTOPE_MAX, ISOTOPE_MIN,
-    PT_TO_PX, PUBLISHER_GUIDELINES, VALENCE_MAX, VALENCE_MIN,
+    AppMode, ArrowKind, AtomFontType, BondOrder, BondStereo, CanvasSize, CarbonLabelMode,
+    ColorScheme, DisplayPreferences, Document, DocumentUnit, DrawKind, DrawObject, HydrogenPos,
+    ImplicitHMode, NumberingStyle, Page, PolymerBracket, RadicalKind,
+    ReactionArrow, ReactionPlus, StructureStyle, BOND_ANGLE_SNAP_DEG, CHARGE_MAX, CHARGE_MIN,
+    DEFAULT_GRID_SPACING, ISOTOPE_MAX, ISOTOPE_MIN, PT_TO_PX, PUBLISHER_GUIDELINES, VALENCE_MAX,
+    VALENCE_MIN,
 };
 use crate::render::{
     build_style_preview_molecule, paint_tool_icon, render_canvas, render_style_preview,
@@ -223,9 +224,14 @@ pub struct MolSketchApp {
     style_preview_use_current_page: bool,
     style_preview_true_scale: bool,
     user_styles: Vec<StructureStyle>,
+    global_default_style: StructureStyle,
+    global_default_canvas_size: CanvasSize,
     rescale_on_style_apply: bool,
     save_style_dialog_open: bool,
     save_style_name_input: String,
+    canvas_size_dialog_open: bool,
+    canvas_size_draft: CanvasSize,
+    canvas_size_unit: DocumentUnit,
     prefs_dialog_open: bool,
     theme_dialog_open: bool,
     guidelines_dialog_open: bool,
@@ -481,9 +487,11 @@ impl MolSketchApp {
 
         let mut doc = Document::new();
         doc.style = prefs.default_style.clone();
+        doc.canvas_size = prefs.default_canvas_size;
         // Start blank by default; optionally load the Caffeine demo only if enabled in Preferences
         if prefs.load_demo_on_startup {
-            doc.pages[0] = build_caffeine_demo(410.0, 275.0);
+            let (cw, ch) = doc.canvas_size.world_size();
+            doc.pages[0] = build_caffeine_demo(cw * 0.5, ch * 0.49);
         }
 
         let templates = build_template_library();
@@ -563,9 +571,14 @@ impl MolSketchApp {
             style_preview_use_current_page: false,
             style_preview_true_scale: true,
             user_styles: prefs.user_styles,
+            global_default_style: prefs.default_style,
+            global_default_canvas_size: prefs.default_canvas_size,
             rescale_on_style_apply: true,
             save_style_dialog_open: false,
             save_style_name_input: "My Journal Style".into(),
+            canvas_size_dialog_open: false,
+            canvas_size_draft: prefs.default_canvas_size,
+            canvas_size_unit: DocumentUnit::Cm,
             prefs_dialog_open: false,
             theme_dialog_open: open_theme_picker,
             guidelines_dialog_open: false,
@@ -645,7 +658,8 @@ impl MolSketchApp {
 
     fn save_display_options(&mut self) {
         let prefs = DisplayPreferences {
-            default_style: self.doc.style.clone(),
+            default_style: self.global_default_style.clone(),
+            default_canvas_size: self.global_default_canvas_size,
             user_styles: self.user_styles.clone(),
             show_grid: self.show_grid,
             snap_grid: self.snap_grid,
@@ -679,9 +693,9 @@ impl MolSketchApp {
             return;
         }
         // Opening a file must not turn its style into the default for new documents
-        let saved_style = Self::load_prefs_file().map(|p| p.default_style);
         let prefs = DisplayPreferences {
-            default_style: saved_style.unwrap_or_default(),
+            default_style: self.global_default_style.clone(),
+            default_canvas_size: self.global_default_canvas_size,
             user_styles: self.user_styles.clone(),
             show_grid: self.show_grid,
             snap_grid: self.snap_grid,
