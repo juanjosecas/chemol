@@ -614,9 +614,10 @@ fn global_default_style_and_canvas_size_presets_work() {
 
 #[test]
 fn all_internal_windows_have_stable_size() {
+    type WindowCase = (&'static str, fn(&mut MolSketchApp));
     let mut drifted = Vec::new();
     for &ppp in &[1.0_f32, 1.25, 1.5, 2.0] {
-        let windows: &[(&str, fn(&mut MolSketchApp))] = &[
+        let windows: &[WindowCase] = &[
             ("Interface Theme & Color Palettes", |a| a.theme_dialog_open = true),
             ("Periodic Table of Elements", |a| a.periodic_table_open = true),
             ("Template Window (F5)", |a| a.template_window_open = true),
