@@ -22,8 +22,8 @@ pub fn iupac_window(
     let mut action = None;
     egui::Window::new("Generate IUPAC Name")
         .open(open)
-        .resizable(true)
-        .default_width(440.0)
+        .resizable(false)
+        .default_width(420.0)
         .show(ctx, |ui| {
             match outcome {
                 None => {
@@ -37,7 +37,7 @@ pub fn iupac_window(
                     );
                     ui.add_space(4.0);
                     ui.group(|ui| {
-                        ui.set_min_width(ui.available_width());
+                        ui.set_min_width(396.0);
                         ui.label(
                             RichText::new(&res.name)
                                 .strong()

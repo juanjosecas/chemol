@@ -611,3 +611,77 @@ fn global_default_style_and_canvas_size_presets_work() {
     assert!(app.canvas_size_dialog_open);
     let _ = ctx.run(Default::default(), |ctx| app.draw_canvas_size_dialog(ctx));
 }
+
+#[test]
+fn all_internal_windows_have_stable_size() {
+    let mut drifted = Vec::new();
+    for &ppp in &[1.0_f32, 1.25, 1.5, 2.0] {
+        let windows: &[(&str, fn(&mut MolSketchApp))] = &[
+            ("Interface Theme & Color Palettes", |a| a.theme_dialog_open = true),
+            ("Periodic Table of Elements", |a| a.periodic_table_open = true),
+            ("Template Window (F5)", |a| a.template_window_open = true),
+            ("Structure from SMILES / Generate SMILES", |a| a.smiles_dialog_open = true),
+            ("MDL Molfile (V2000) Import / Export", |a| a.mol_dialog_open = true),
+            ("Save Style", |a| a.save_style_dialog_open = true),
+            ("Preferences — Structure Display Options", |a| a.prefs_dialog_open = true),
+            ("Publisher Figure & Structure Style Guidelines", |a| a.guidelines_dialog_open = true),
+            ("CheMol — Shortcuts & Tips", |a| a.help_dialog_open = true),
+            ("Page & Canvas Size", |a| a.open_canvas_size_dialog()),
+            ("Generate IUPAC Name", |a| {
+                import_smiles(a.doc.page_mut(), "CCO", 400.0, 300.0, 46.0).unwrap();
+                a.run_iupac_nomenclature();
+            }),
+            ("Check Structure", |a| a.validation_open = true),
+            ("About CheMol", |a| a.about_open = true),
+            ("Atom Properties", |a| {
+                let id = a.doc.page_mut().add_atom("C", 100.0, 100.0);
+                a.open_atom_editor(id);
+            }),
+            ("Save / Export File", |a| a.file_dialog_mode = Some(FileDialogMode::SaveAs)),
+            ("Confirm Exit", |a| a.pending_confirm = Some(PendingAction::ExitApp)),
+        ];
+
+        for &(title, setup) in windows {
+            let ctx = Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let mut app = make_test_app(&ctx);
+            app.style_dialog_open = false;
+            setup(&mut app);
+
+            let mut raw_input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1240.0, 780.0))),
+                ..Default::default()
+            };
+            let mut time = 0.0_f64;
+            for _ in 0..5 {
+                time += 1.0 / 60.0;
+                raw_input.time = Some(time);
+                let _ = ctx.run(raw_input.clone(), |ctx| app.draw_modals(ctx));
+            }
+            let area_id = egui::Id::new(title);
+            let baseline = ctx
+                .memory(|m| m.area_rect(area_id))
+                .unwrap_or_else(|| panic!("window '{title}' rect should exist at ppp={ppp}"));
+
+            for frame in 0..25 {
+                time += 1.0 / 60.0;
+                raw_input.time = Some(time);
+                let _ = ctx.run(raw_input.clone(), |ctx| app.draw_modals(ctx));
+                let rect = ctx.memory(|m| m.area_rect(area_id)).unwrap();
+                let dw = (rect.width() - baseline.width()).abs();
+                let dh = (rect.height() - baseline.height()).abs();
+                if dw > 0.05 || dh > 0.05 {
+                    drifted.push(format!(
+                        "'{title}' ppp={ppp} frame={frame}: baseline=({:.2}x{:.2}) -> now=({:.2}x{:.2})",
+                        baseline.width(),
+                        baseline.height(),
+                        rect.width(),
+                        rect.height()
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(drifted.is_empty(), "Window size drift detected:\n{}", drifted.join("\n"));
+}
