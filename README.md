@@ -36,56 +36,161 @@ It combines fast 2D skeletal drawing, reaction scheme tools, live molecular prop
 
 ---
 
-## Getting Started
+## Download and install
 
-### Prerequisites
+CheMol is written in **Rust** and uses a native desktop interface (egui/eframe). It does not need Python, Conda, Mamba, pip, uv, Node.js, or Docker. Choose one of these options:
 
-- **Rust toolchain** (1.89 or newer) installed via [rustup.rs](https://rustup.rs/).
-- On Linux, standard X11/Wayland development libraries required by `eframe`/`winit` (e.g., `libxcb`, `libxkbcommon`, `libwayland`, `libgl` / Mesa).
+| Goal | Recommended method | Rust needed on your computer? |
+| --- | --- | --- |
+| **Just use CheMol** | Download the appropriate archive from [Releases](https://github.com/juanjosecas/chemol/releases) when one is available | **No** |
+| **Run the latest source code** | Clone the repository and use `./run.sh` (Linux/macOS) or `cargo run --release` | **Yes** |
+| **Build your own executable** | `cargo build --release --locked` | **Yes** |
+| **Generate Linux and Windows downloads** | GitHub Actions [Build and release](.github/workflows/release.yml) | **No, GitHub compiles them** |
 
-### Launch the Application
+### Option A — Download a precompiled executable (easiest)
 
-All Cargo commands are run from the `app/` directory:
+Open the [CheMol Releases page](https://github.com/juanjosecas/chemol/releases). If a published release exists, download the file that matches your operating system:
+
+- **Linux x86-64:** `chemol-linux-x86_64.tar.gz`. Extract it and run `chemol` (you may need `chmod +x chemol`).
+- **Windows x86-64:** `chemol-windows-x86_64.zip`. Extract it and launch `chemol.exe`.
+
+Release archives contain the compiled application and license, not a traditional system installer. On Linux, some system graphics libraries are still required. On Windows, an unsigned executable may trigger a security warning; only run files obtained from a source you trust. Releases appear after a successful tagged build; **a workflow file alone does not create a published release**.
+
+### Option B — Download source code and run it
+
+Install [Git](https://git-scm.com/downloads) and the [Rust toolchain](https://rustup.rs/) (**Rust 1.89 or newer**), then:
+
+```bash
+git clone https://github.com/juanjosecas/chemol.git
+cd chemol
+```
+
+Alternatively, use **Code → Download ZIP** on GitHub, extract it and open a terminal in the extracted directory. Git is preferable if you expect to update the program.
+
+**Fedora (Linux)** — prepare standard Rust/desktop build tools:
+
+```bash
+sudo dnf install git gcc gcc-c++ make pkgconf-pkg-config \
+    libxkbcommon-devel wayland-devel libxcb-devel mesa-libGL-devel
+```
+
+**Ubuntu/Debian (Linux):**
+
+```bash
+sudo apt update
+sudo apt install git build-essential pkg-config \
+    libxkbcommon-dev libwayland-dev libxcb-render0-dev \
+    libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
+```
+
+Then install Rust through [rustup.rs](https://rustup.rs/) if it is not already installed. Verify:
+
+```bash
+rustc --version
+cargo --version
+```
+
+**Launch on Linux/macOS**, from the repository root:
+
+```bash
+./run.sh
+```
+
+This script uses `cargo run --release`: it compiles the program if needed, then opens it.
+
+**Windows:** install [Rust via rustup](https://rustup.rs/) (choose the default stable MSVC toolchain and install the Visual Studio C++ Build Tools if prompted) and Git. From PowerShell:
+
+```powershell
+git clone https://github.com/juanjosecas/chemol.git
+cd chemol\app
+cargo run --release --locked
+```
+
+CheMol currently has no Python package or Docker installation: the source is a Rust Cargo project. Conda/Mamba and uv are not needed.
+
+### Option C — Build a standalone executable locally
+
+From the repository root, run:
+
+```bash
+cd app
+cargo build --release --locked
+```
+
+The output is:
+
+| System | Executable |
+| --- | --- |
+| Linux | `app/target/release/chemol` |
+| Windows | `app/target/release/chemol.exe` |
+| macOS (source build) | `app/target/release/chemol` |
+
+Paths above are relative to the **repository root** (not to `app/`). On Windows, building natively using the MSVC toolchain is the simplest path. On Linux, binaries can depend on system graphics libraries and the glibc version used during compilation; they are not universally portable to every distribution.
+
+To run the compiled executable from the repository root (Linux):
+
+```bash
+./app/target/release/chemol
+```
+
+On Windows (PowerShell):
+
+```powershell
+.\app\target\release\chemol.exe
+```
+
+To update a Git clone and rebuild:
+
+```bash
+git pull --ff-only
+cd app
+cargo build --release --locked
+```
+
+### Optional development environments
+
+You **do not need** `pip`, `uv`, Conda, Mamba, or Docker for CheMol. They are Python/container tools and installing them will not compile the Rust application. Cargo downloads and compiles Rust dependencies declared in `app/Cargo.toml`; `app/Cargo.lock` pins their resolved versions.
+
+## Automated releases with GitHub Actions
+
+The repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+- **Manual build:** open [Actions → Build and release](https://github.com/juanjosecas/chemol/actions/workflows/release.yml) and select **Run workflow**. It builds and tests both platforms; the ZIP/TAR.GZ files are downloadable as workflow artifacts. It does **not** publish a Release from an untagged manual run.
+- **Published release:** push a version tag such as `v0.1.0`. GitHub Actions tests and compiles on **Ubuntu (Linux x86-64)** and **Windows (x86-64)**, then creates a GitHub Release containing both binaries if both builds succeed.
+
+Example commands for a maintainer (choose an unused version tag):
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Use the [Releases page](https://github.com/juanjosecas/chemol/releases) to download published binaries. Each job uses `cargo test --locked` followed by `cargo build --locked --release`. The existing [CI workflow](.github/workflows/ci.yml) still handles push/PR checks independently.
+
+**Limitations:** this first distribution workflow creates portable archives rather than `.deb`, `.rpm`, `.msi` or `.exe` installers. Linux builds target the runner's glibc environment. The Windows executable is not code-signed, and no macOS binary is generated. A workflow definition is not proof of a successful cross-platform build; check the Actions results before considering a release verified.
+
+### Opening files and command-line options
+
+Examples from the repository root, using Cargo:
 
 ```bash
 cd app
 
-# Run in release mode (recommended for smooth desktop performance)
-cargo run --release
-```
-
-On Linux and macOS you can also use the launcher from the repository root, which builds when needed: `./run.sh`.
-
-### Build a Standalone Binary
-
-```bash
-cd app
-cargo build --release
-```
-
-The compiled executable will be at:
-
-- Linux/macOS: `app/target/release/chemol`
-- Windows: `app/target/release/chemol.exe`
-
-### CLI Options
-
-`chemol` also accepts launch flags useful for theming or automated visual inspection:
-
-```bash
-# Open a file
+# Open a molecule
 cargo run --release -- molecule.mol
 
-# Override the initial UI theme
+# Start with a chosen interface theme
 cargo run --release -- --theme "Nord"
 
-# Open directly into the Theme Picker or Document Style Settings modal
+# Open theme/style dialogs
 cargo run --release -- --open-theme-picker
 cargo run --release -- --open-style-settings
 
-# Render a frame and save a screenshot to disk
+# Capture a screenshot
 cargo run --release -- --screenshot ./screenshot.png
 ```
+
+After building, the same options work with `./target/release/chemol` (Linux/macOS) or `.\target\release\chemol.exe` (Windows).
 
 ---
 
