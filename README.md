@@ -2,6 +2,11 @@
 
 # CheMol
 
+[![Release](https://github.com/juanjosecas/chemol/actions/workflows/release.yml/badge.svg)](https://github.com/juanjosecas/chemol/actions/workflows/release.yml)
+[![Release-plz](https://github.com/juanjosecas/chemol/actions/workflows/release-plz.yml/badge.svg)](https://github.com/juanjosecas/chemol/actions/workflows/release-plz.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/juanjosecas/chemol)](https://github.com/juanjosecas/chemol/releases)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 **CheMol** is a native desktop chemical structure and reaction-scheme editor built in **Rust** with **egui / eframe (`0.31`)**.
 
 It combines fast 2D skeletal drawing, reaction scheme tools, live molecular property calculations, journal-ready typographic style presets, and scientific file format I/O in a lightweight, self-contained native binary.
