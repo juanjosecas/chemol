@@ -264,6 +264,23 @@ Atomic weights follow IUPAC standards, and valence/mass-spectrometry constants a
 
 ---
 
+## Building Release Executables
+
+Run `./build.sh` from the repository root to build release binaries into `dist/` (which is ignored by Git):
+
+```bash
+./build.sh
+```
+
+- **Linux:** Always built to `dist/chemol`.
+- **Windows (`.exe`):** Cross-compiled to `dist/chemol.exe` automatically when the `x86_64-pc-windows-gnu` target and MinGW linker (`mingw-w64`) are installed:
+  ```bash
+  rustup target add x86_64-pc-windows-gnu
+  ```
+- **macOS:** Must be built natively on macOS (`cargo build --release` in `app/`).
+
+---
+
 ## License
 
 Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full text.

@@ -2,6 +2,7 @@
 /app/target/
 **/target/
 **/*.rs.bk
+/dist/
 
 # Craft Anything workflow & session artifacts
 /agent-session.jsonl
