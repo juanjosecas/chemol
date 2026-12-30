@@ -216,6 +216,43 @@ pub fn is_ring_aromatic(page: &Page, ring: &[u64]) -> bool {
 }
 
 /// Calculate full molecular properties for selected atoms (or whole page if selection is empty).
+/// Lookup elemental composition for common chemical abbreviations used as custom labels.
+pub fn lookup_abbreviation(label: &str) -> Option<&'static [(&'static str, usize)]> {
+    match label.trim() {
+        "Me" => Some(&[("C", 1), ("H", 3)]),
+        "Et" => Some(&[("C", 2), ("H", 5)]),
+        "Pr" | "nPr" | "n-Pr" | "iPr" | "i-Pr" => Some(&[("C", 3), ("H", 7)]),
+        "Bu" | "nBu" | "n-Bu" | "iBu" | "i-Bu" | "sBu" | "s-Bu" | "tBu" | "t-Bu" => {
+            Some(&[("C", 4), ("H", 9)])
+        }
+        "Ph" => Some(&[("C", 6), ("H", 5)]),
+        "Bn" => Some(&[("C", 7), ("H", 7)]),
+        "Bz" => Some(&[("C", 7), ("H", 5), ("O", 1)]),
+        "Ac" => Some(&[("C", 2), ("H", 3), ("O", 1)]),
+        "OMe" => Some(&[("C", 1), ("H", 3), ("O", 1)]),
+        "OEt" => Some(&[("C", 2), ("H", 5), ("O", 1)]),
+        "OAc" => Some(&[("C", 2), ("H", 3), ("O", 2)]),
+        "Boc" => Some(&[("C", 5), ("H", 9), ("O", 2)]),
+        "Cbz" => Some(&[("C", 8), ("H", 7), ("O", 2)]),
+        "Fmoc" => Some(&[("C", 15), ("H", 11), ("O", 2)]),
+        "Ts" | "Tos" => Some(&[("C", 7), ("H", 7), ("O", 2), ("S", 1)]),
+        "Ms" => Some(&[("C", 1), ("H", 3), ("O", 2), ("S", 1)]),
+        "Tf" => Some(&[("C", 1), ("F", 3), ("O", 2), ("S", 1)]),
+        "Ns" => Some(&[("C", 6), ("H", 4), ("N", 1), ("O", 4), ("S", 1)]),
+        "TMS" => Some(&[("C", 3), ("H", 9), ("Si", 1)]),
+        "TBS" | "TBDMS" => Some(&[("C", 6), ("H", 15), ("Si", 1)]),
+        "CF3" => Some(&[("C", 1), ("F", 3)]),
+        "CN" => Some(&[("C", 1), ("N", 1)]),
+        "NO2" => Some(&[("N", 1), ("O", 2)]),
+        "OH" => Some(&[("H", 1), ("O", 1)]),
+        "NH2" => Some(&[("H", 2), ("N", 1)]),
+        "SH" => Some(&[("H", 1), ("S", 1)]),
+        "CHO" => Some(&[("C", 1), ("H", 1), ("O", 1)]),
+        "COOH" | "CO2H" => Some(&[("C", 1), ("H", 1), ("O", 2)]),
+        _ => None,
+    }
+}
+
 pub fn calculate_properties(page: &Page, selected_atoms: &HashSet<u64>) -> MolecularProperties {
     let mut props = MolecularProperties::default();
     let atom_ids: HashSet<u64> = if selected_atoms.is_empty() {
@@ -251,17 +288,29 @@ pub fn calculate_properties(page: &Page, selected_atoms: &HashSet<u64>) -> Molec
         if !atom_ids.contains(&a.id) {
             continue;
         }
-        *counts.entry(a.element.clone()).or_insert(0) += 1;
-        total_atoms += 1;
-        if a.element != "H" {
-            heavy_count += 1;
-        }
+        let ih = if let Some(abbrev_counts) = a.custom_label.as_deref().and_then(lookup_abbreviation) {
+            for &(sym, cnt) in abbrev_counts {
+                *counts.entry(sym.to_string()).or_insert(0) += cnt;
+                total_atoms += cnt;
+                if sym != "H" {
+                    heavy_count += cnt;
+                }
+            }
+            0
+        } else {
+            *counts.entry(a.element.clone()).or_insert(0) += 1;
+            total_atoms += 1;
+            if a.element != "H" {
+                heavy_count += 1;
+            }
 
-        let ih = node.hydrogens as usize;
-        if ih > 0 {
-            *counts.entry("H".to_string()).or_insert(0) += ih;
-            total_atoms += ih;
-        }
+            let ih = node.hydrogens as usize;
+            if ih > 0 {
+                *counts.entry("H".to_string()).or_insert(0) += ih;
+                total_atoms += ih;
+            }
+            ih
+        };
 
         // Additive fragment contributions (Wildman-Crippen / Sugden / Joback approximation)
         let (a_mr, a_mv, a_p, a_bp) = atomic_physicochem(&a.element, ih);

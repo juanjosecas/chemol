@@ -254,6 +254,8 @@ pub struct MolSketchApp {
     current_file_path: Option<PathBuf>,
     dirty: bool,
     load_demo_on_startup: bool,
+    show_splash_on_startup: bool,
+    splash_until: Option<std::time::Instant>,
     confirm_on_close: bool,
     recent_files: Vec<String>,
     pending_confirm: Option<PendingAction>,
@@ -599,6 +601,12 @@ impl MolSketchApp {
             current_file_path: None,
             dirty: false,
             load_demo_on_startup: prefs.load_demo_on_startup,
+            show_splash_on_startup: prefs.show_splash_on_startup,
+            splash_until: if prefs.show_splash_on_startup {
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(2500))
+            } else {
+                None
+            },
             confirm_on_close: prefs.confirm_on_close,
             recent_files: prefs.recent_files,
             pending_confirm: None,
@@ -667,6 +675,7 @@ impl MolSketchApp {
             show_props_panel: self.show_props_panel,
             ui_theme: self.ui_theme.clone(),
             load_demo_on_startup: self.load_demo_on_startup,
+            show_splash_on_startup: self.show_splash_on_startup,
             confirm_on_close: self.confirm_on_close,
             recent_files: self.recent_files.clone(),
         };
@@ -703,6 +712,7 @@ impl MolSketchApp {
             show_props_panel: self.show_props_panel,
             ui_theme: self.ui_theme.clone(),
             load_demo_on_startup: self.load_demo_on_startup,
+            show_splash_on_startup: self.show_splash_on_startup,
             confirm_on_close: self.confirm_on_close,
             recent_files: self.recent_files.clone(),
         };
@@ -853,6 +863,7 @@ impl eframe::App for MolSketchApp {
         self.draw_right_panels(ctx);
         self.draw_canvas_and_interact(ctx);
         self.draw_modals(ctx);
+        self.draw_splash_banner(ctx);
 
         self.sync_theme_visuals(ctx);
         self.handle_screenshot_lifecycle(ctx);

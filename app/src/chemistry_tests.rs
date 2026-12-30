@@ -225,8 +225,7 @@ fn mol_keeps_isotopes_radicals_and_charges() {
 #[test]
 fn mol_v2000_limits_and_bad_files_are_reported() {
     let v3000 = "t\n\n\n  0  0  0  0  0  0            999 V3000\nM  V30 BEGIN CTAB\nM  END\n";
-    let err = import_mol_v2000(&mut Page::new("p"), v3000, 0.0, 0.0, 46.0).unwrap_err();
-    assert!(err.contains("V3000"));
+    assert!(import_mol_v2000(&mut Page::new("p"), v3000, 0.0, 0.0, 46.0).is_ok());
     for text in ["", "a\nb\nc\n  é  0\n", "a\nb\nc\néééééé\n", "a\nb\nc\n  2  1  0 V2000\n"] {
         assert!(import_mol_v2000(&mut Page::new("p"), text, 0.0, 0.0, 46.0).is_err(), "{text:?}");
     }
@@ -237,7 +236,7 @@ fn mol_v2000_limits_and_bad_files_are_reported() {
     }
     assert_eq!(through_mol(&page).atoms.len(), 999);
     page.add_atom("C", 0.0, 46.0);
-    assert!(export_mol_v2000(&page).is_err());
+    assert!(export_mol_v2000(&page).unwrap().contains("V3000"));
 }
 
 #[test]

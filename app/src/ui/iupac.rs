@@ -9,6 +9,7 @@ use crate::theme::ThemePalette;
 pub enum IupacAction {
     CopyName(String),
     CopySmiles(String),
+    InsertBelowStructure(String),
     Regenerate,
 }
 
@@ -60,6 +61,9 @@ pub fn iupac_window(
                     ui.horizontal(|ui| {
                         if ui.button("Copy IUPAC Name").clicked() {
                             action = Some(IupacAction::CopyName(res.name.clone()));
+                        }
+                        if ui.button("Insert Below").clicked() {
+                            action = Some(IupacAction::InsertBelowStructure(res.name.clone()));
                         }
                         if ui.button("Copy SMILES").clicked() {
                             action = Some(IupacAction::CopySmiles(res.smiles.clone()));

@@ -1010,6 +1010,8 @@ pub struct DisplayPreferences {
     /// Optional: load sample Caffeine molecule at startup (off by default — starts blank).
     #[serde(default)]
     pub load_demo_on_startup: bool,
+    #[serde(default = "default_true")]
+    pub show_splash_on_startup: bool,
     /// Ask confirmation before closing the application window (always asks if unsaved changes exist).
     #[serde(default = "default_true")]
     pub confirm_on_close: bool,
@@ -1030,6 +1032,7 @@ impl Default for DisplayPreferences {
             show_props_panel: true,
             ui_theme: crate::theme::UiThemeConfig::default(),
             load_demo_on_startup: false,
+            show_splash_on_startup: true,
             confirm_on_close: true,
             recent_files: Vec::new(),
         }

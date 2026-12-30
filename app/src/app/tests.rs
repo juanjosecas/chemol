@@ -101,6 +101,8 @@ fn make_test_app(ctx: &Context) -> MolSketchApp {
         current_file_path: None,
         dirty: false,
         load_demo_on_startup: false,
+        show_splash_on_startup: true,
+        splash_until: None,
         confirm_on_close: true,
         recent_files: Vec::new(),
         pending_confirm: None,

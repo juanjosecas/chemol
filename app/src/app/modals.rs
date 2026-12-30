@@ -3,6 +3,54 @@
 use super::*;
 
 impl MolSketchApp {
+    pub(super) fn draw_splash_banner(&mut self, ctx: &Context) {
+        let Some(until) = self.splash_until else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now >= until || ctx.input(|i| i.pointer.any_click() || i.key_pressed(egui::Key::Escape)) {
+            self.splash_until = None;
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        let theme = self.theme_palette();
+        egui::Area::new(egui::Id::new("chemol_splash_banner"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::window(ui.style())
+                    .fill(theme.surface)
+                    .stroke(egui::Stroke::new(1.5_f32, theme.accent))
+                    .corner_radius(10.0_f32)
+                    .inner_margin(egui::Margin::symmetric(36, 24))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new("CheMol")
+                                    .size(28.0_f32)
+                                    .strong()
+                                    .color(theme.heading),
+                            );
+                            ui.add_space(4.0_f32);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Chemical Structure & Reaction Editor  •  v{}",
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .size(12.5_f32)
+                                .color(theme.on_surface_muted),
+                            );
+                            ui.add_space(10.0_f32);
+                            ui.label(
+                                egui::RichText::new("Click anywhere or press Esc to continue")
+                                    .small()
+                                    .color(theme.on_surface_muted),
+                            );
+                        });
+                    });
+            });
+    }
+
     pub(super) fn draw_modals(&mut self, ctx: &Context) {
         self.draw_recovery_prompt(ctx);
         self.draw_validation(ctx);
@@ -1515,6 +1563,11 @@ impl MolSketchApp {
                         "Start with demo molecule (Caffeine)",
                     )
                     .on_hover_text("When off (default), CheMol opens with a clean blank canvas; demos remain available in File > Load Sample Molecule");
+                    ui.checkbox(
+                        &mut self.show_splash_on_startup,
+                        "Show splash banner on startup",
+                    )
+                    .on_hover_text("Show a brief CheMol startup banner when launching the application");
                     ui.checkbox(
                         &mut self.confirm_on_close,
                         "Confirm before closing window",

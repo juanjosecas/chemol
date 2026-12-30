@@ -241,6 +241,38 @@ impl MolSketchApp {
                     ctx.copy_text(smi.clone());
                     self.status_msg = format!("Copied SMILES: {smi}");
                 }
+                crate::ui::iupac::IupacAction::InsertBelowStructure(name) => {
+                    self.push_undo();
+                    let sel = self.selected_atoms.clone();
+                    let font_size = self.doc.style.atom_font_size_pt * crate::model::PT_TO_PX;
+                    let page = self.doc.page_mut();
+                    let (mut min_x, mut max_x, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                    for a in &page.atoms {
+                        if sel.is_empty() || sel.contains(&a.id) {
+                            min_x = min_x.min(a.x);
+                            max_x = max_x.max(a.x);
+                            max_y = max_y.max(a.y);
+                        }
+                    }
+                    let cx = if min_x.is_finite() { (min_x + max_x) * 0.5_f32 } else { 200.0_f32 };
+                    let y = if max_y.is_finite() { max_y + 28.0_f32 } else { 200.0_f32 };
+                    let id = page.alloc_id();
+                    page.draw_objects.push(crate::model::DrawObject {
+                        id,
+                        kind: crate::model::DrawKind::Text,
+                        x1: cx - (name.len() as f32 * font_size * 0.25_f32),
+                        y1: y,
+                        x2: cx + (name.len() as f32 * font_size * 0.25_f32),
+                        y2: y + font_size,
+                        stroke: [0, 0, 0, 255],
+                        fill: None,
+                        stroke_width: 1.0_f32,
+                        text: name.clone(),
+                        font_size,
+                    });
+                    self.dirty = true;
+                    self.status_msg = format!("Inserted IUPAC name: {name}");
+                }
                 crate::ui::iupac::IupacAction::Regenerate => {
                     self.run_iupac_nomenclature();
                 }

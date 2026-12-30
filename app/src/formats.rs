@@ -472,6 +472,156 @@ pub fn export_inchi(page: &Page) -> Result<(String, String), String> {
     Ok((inchi, key))
 }
 
+/// Import a Reaction SMILES (`reactants>agents>products` or `reactants>>products`) onto `page`.
+#[allow(dead_code)]
+pub fn import_reaction_smiles(
+    page: &mut Page,
+    rxn_smiles: &str,
+    center_x: f32,
+    center_y: f32,
+    bond_len: f32,
+) -> Result<Vec<u64>, String> {
+    let parts: Vec<&str> = rxn_smiles.trim().split('>').collect();
+    if parts.len() != 3 {
+        return Err("Reaction SMILES must have the form 'reactants>agents>products'.".into());
+    }
+    let reactants: Vec<&str> = parts[0].split('.').filter(|s| !s.trim().is_empty()).collect();
+    let products: Vec<&str> = parts[2].split('.').filter(|s| !s.trim().is_empty()).collect();
+    if reactants.is_empty() && products.is_empty() {
+        return Err("Reaction SMILES contains no reactants or products.".into());
+    }
+
+    let mut all_ids = Vec::new();
+    let step_x = bond_len * 4.5_f32;
+    let total_items = reactants.len() + products.len() + 1;
+    let start_x = center_x - ((total_items as f32 - 1.0_f32) * 0.5_f32) * step_x;
+    let mut cursor_x = start_x;
+
+    for (i, smi) in reactants.iter().enumerate() {
+        if i > 0 {
+            let plus_id = page.alloc_id();
+            page.pluses.push(crate::model::ReactionPlus {
+                id: plus_id,
+                x: cursor_x - step_x * 0.5_f32,
+                y: center_y,
+            });
+        }
+        let ids = import_smiles(page, smi, cursor_x, center_y, bond_len)?;
+        all_ids.extend(ids.ids);
+        cursor_x += step_x;
+    }
+
+    let arrow_id = page.alloc_id();
+    page.arrows.push(crate::model::ReactionArrow {
+        id: arrow_id,
+        x1: cursor_x - step_x * 0.35_f32,
+        y1: center_y,
+        x2: cursor_x + step_x * 0.35_f32,
+        y2: center_y,
+        kind: crate::model::ArrowKind::Forward,
+        above_text: String::new(),
+        below_text: String::new(),
+    });
+    cursor_x += step_x;
+
+    for (i, smi) in products.iter().enumerate() {
+        if i > 0 {
+            let plus_id = page.alloc_id();
+            page.pluses.push(crate::model::ReactionPlus {
+                id: plus_id,
+                x: cursor_x - step_x * 0.5_f32,
+                y: center_y,
+            });
+        }
+        let ids = import_smiles(page, smi, cursor_x, center_y, bond_len)?;
+        all_ids.extend(ids.ids);
+        cursor_x += step_x;
+    }
+
+    Ok(all_ids)
+}
+
+/// Import an MDL RXNfile (`$RXN`) onto `page`.
+#[allow(dead_code)]
+pub fn import_rxn(
+    page: &mut Page,
+    rxn_text: &str,
+    center_x: f32,
+    center_y: f32,
+    bond_len: f32,
+) -> Result<Vec<u64>, String> {
+    let mut lines = rxn_text.lines();
+    let first = lines.next().unwrap_or("");
+    if !first.starts_with("$RXN") {
+        return Err("Not an MDL RXN file (missing $RXN header).".into());
+    }
+    // Skip 3 header lines (name, program/date, comment)
+    let _ = (lines.next(), lines.next(), lines.next());
+    let counts = lines.next().ok_or("Missing RXN counts line.")?;
+    let n_reactants: usize = counts.get(0..3).unwrap_or("").trim().parse().unwrap_or(0);
+    let n_products: usize = counts.get(3..6).unwrap_or("").trim().parse().unwrap_or(0);
+
+    let mol_blocks: Vec<&str> = rxn_text.split("$MOL").skip(1).collect();
+    if mol_blocks.len() < n_reactants + n_products {
+        return Err("RXN file truncated before end of $MOL blocks.".into());
+    }
+
+    let mut all_ids = Vec::new();
+    let step_x = bond_len * 4.5_f32;
+    let total_items = n_reactants + n_products + 1;
+    let mut cursor_x = center_x - ((total_items as f32 - 1.0_f32) * 0.5_f32) * step_x;
+
+    for (i, block) in mol_blocks.iter().take(n_reactants).enumerate() {
+        if i > 0 {
+            let plus_id = page.alloc_id();
+            page.pluses.push(crate::model::ReactionPlus {
+                id: plus_id,
+                x: cursor_x - step_x * 0.5_f32,
+                y: center_y,
+            });
+        }
+        let trimmed = block.trim_start_matches(['\r', '\n']);
+        let ids = import_mol_v2000(page, trimmed, cursor_x, center_y, bond_len)?;
+        all_ids.extend(ids);
+        cursor_x += step_x;
+    }
+
+    let arrow_id = page.alloc_id();
+    page.arrows.push(crate::model::ReactionArrow {
+        id: arrow_id,
+        x1: cursor_x - step_x * 0.35_f32,
+        y1: center_y,
+        x2: cursor_x + step_x * 0.35_f32,
+        y2: center_y,
+        kind: crate::model::ArrowKind::Forward,
+        above_text: String::new(),
+        below_text: String::new(),
+    });
+    cursor_x += step_x;
+
+    for (i, block) in mol_blocks
+        .iter()
+        .skip(n_reactants)
+        .take(n_products)
+        .enumerate()
+    {
+        if i > 0 {
+            let plus_id = page.alloc_id();
+            page.pluses.push(crate::model::ReactionPlus {
+                id: plus_id,
+                x: cursor_x - step_x * 0.5_f32,
+                y: center_y,
+            });
+        }
+        let trimmed = block.trim_start_matches(['\r', '\n']);
+        let ids = import_mol_v2000(page, trimmed, cursor_x, center_y, bond_len)?;
+        all_ids.extend(ids);
+        cursor_x += step_x;
+    }
+
+    Ok(all_ids)
+}
+
 /// Export current page to MDL Molfile V2000 (.mol) format.
 /// Aromatic bonds are written in a Kekulé form, because type 4 is reserved for queries.
 pub fn export_mol_v2000(page: &Page) -> Result<String, String> {

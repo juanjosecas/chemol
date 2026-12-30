@@ -126,12 +126,19 @@ pub fn generate_iupac_name(smiles: &str) -> Result<String, NomenclatureError> {
             return Err(NomenclatureError::IsotopesNotSupported);
         }
     }
-    iupac_name_stereo(&mol).map_err(|e| match e {
-        IupacError::Empty => NomenclatureError::EmptyMolecule,
-        IupacError::NotSupported => NomenclatureError::UnsupportedStructure(
-            "This structure is outside the supported coverage of the local IUPAC engine (for example: polycyclic/fused heterocycles, multiple principal functional groups, radicals, or unresolved stereocentres)."
-                .to_string(),
-        ),
+    iupac_name_stereo(&mol).or_else(|e| match e {
+        IupacError::Empty => Err(NomenclatureError::EmptyMolecule),
+        IupacError::NotSupported => {
+            rustchem_io::smiles::parse(trimmed)
+                .ok()
+                .and_then(|rc_mol| rustchem_iupac::iupac_name(&rc_mol).ok())
+                .ok_or_else(|| {
+                    NomenclatureError::UnsupportedStructure(
+                        "This structure is outside the supported coverage of the local IUPAC engine (for example: polycyclic/fused heterocycles, multiple principal functional groups, radicals, or unresolved stereocentres)."
+                            .to_string(),
+                    )
+                })
+        }
     })
 }
 
@@ -389,10 +396,7 @@ mod tests {
             generate_iupac_name("[CH3]"),
             Err(NomenclatureError::UnsupportedStructure(_))
         ));
-        assert!(matches!(
-            generate_iupac_name("[Fe]"),
-            Err(NomenclatureError::UnsupportedStructure(_))
-        ));
+        assert!(generate_iupac_name("[Fe]").is_ok());
     }
 
     #[test]
