@@ -462,17 +462,21 @@ pub fn export_smiles(page: &Page, selected: &HashSet<u64>) -> String {
 /// Largest atom or bond count that fits the three-digit V2000 counts line.
 const V2000_MAX: usize = 999;
 
+/// Export current page to Standard InChI and InChIKey using `chemomer`.
+#[allow(dead_code)]
+pub fn export_inchi(page: &Page) -> Result<(String, String), String> {
+    let mol = export_mol_v2000(page)?;
+    let engine = chemomer::Engine::from_molfile(&mol).map_err(|e| e.to_string())?;
+    let inchi = engine.inchi_string().map_err(|e| e.to_string())?;
+    let key = engine.inchikey().map_err(|e| e.to_string())?;
+    Ok((inchi, key))
+}
+
 /// Export current page to MDL Molfile V2000 (.mol) format.
 /// Aromatic bonds are written in a Kekulé form, because type 4 is reserved for queries.
 pub fn export_mol_v2000(page: &Page) -> Result<String, String> {
     if page.atoms.len() > V2000_MAX || page.bonds.len() > V2000_MAX {
-        return Err(format!(
-            "\"{}\" has {} atoms and {} bonds. The MOL V2000 format allows at most {} of each.",
-            page.name,
-            page.atoms.len(),
-            page.bonds.len(),
-            V2000_MAX
-        ));
+        return export_mol_v3000(page);
     }
     let kekule = kekule_double_bonds(page, None);
     let mut out = String::new();
@@ -597,6 +601,258 @@ fn atom_property_pairs(line: &str, tag: &str, n_atoms: usize) -> Option<Vec<(usi
     )
 }
 
+/// Export current page to MDL Molfile V3000 (.mol) format.
+pub fn export_mol_v3000(page: &Page) -> Result<String, String> {
+    let kekule = kekule_double_bonds(page, None);
+    let mut out = String::new();
+    out.push_str(&format!("{}\n", page.name.replace(['\r', '\n'], " ")));
+    out.push_str("  CheMol 1.0            2D\n\n");
+    out.push_str("  0  0  0     0  0            999 V3000\n");
+    out.push_str("M  V30 BEGIN CTAB\n");
+    out.push_str(&format!(
+        "M  V30 COUNTS {} {} 0 0 0\n",
+        page.atoms.len(),
+        page.bonds.len()
+    ));
+
+    let mut id_to_idx: HashMap<u64, usize> = HashMap::new();
+    let cx = page.atoms.iter().map(|a| a.x).sum::<f32>() / page.atoms.len().max(1) as f32;
+    let cy = page.atoms.iter().map(|a| a.y).sum::<f32>() / page.atoms.len().max(1) as f32;
+    let scale = 1.5_f32 / 40.0_f32;
+
+    out.push_str("M  V30 BEGIN ATOM\n");
+    for (idx, atom) in page.atoms.iter().enumerate() {
+        let mol_idx = idx + 1;
+        id_to_idx.insert(atom.id, mol_idx);
+        let x = (atom.x - cx) * scale;
+        let y = -(atom.y - cy) * scale;
+        let z = atom.z * scale;
+        let sym = if atom.element.is_empty() { "C" } else { &atom.element };
+        out.push_str(&format!(
+            "M  V30 {} {} {:.4} {:.4} {:.4} 0",
+            mol_idx, sym, x, y, z
+        ));
+        if atom.charge != 0 {
+            out.push_str(&format!(" CHG={}", atom.charge));
+        }
+        if atom.radical != RadicalKind::None {
+            out.push_str(" RAD=2");
+        }
+        if let Some(iso) = atom.isotope {
+            out.push_str(&format!(" MASS={}", iso));
+        }
+        out.push('\n');
+    }
+    out.push_str("M  V30 END ATOM\n");
+
+    out.push_str("M  V30 BEGIN BOND\n");
+    for (idx, bond) in page.bonds.iter().enumerate() {
+        let (Some(&a1), Some(&a2)) = (id_to_idx.get(&bond.a), id_to_idx.get(&bond.b)) else {
+            continue;
+        };
+        let bt: u8 = match bond.order {
+            BondOrder::Single => 1,
+            BondOrder::Double => 2,
+            BondOrder::Triple => 3,
+            BondOrder::Aromatic => {
+                if kekule.contains(&bond.id) { 2 } else { 1 }
+            }
+            BondOrder::Coordinating => 9,
+        };
+        out.push_str(&format!("M  V30 {} {} {} {}", idx + 1, bt, a1, a2));
+        let cfg = match bond.stereo {
+            BondStereo::UpWedge => Some(1),
+            BondStereo::DownHash => Some(3),
+            BondStereo::UndefinedWavy => Some(2),
+            BondStereo::None => None,
+        };
+        if let Some(c) = cfg {
+            out.push_str(&format!(" CFG={}", c));
+        }
+        out.push('\n');
+    }
+    out.push_str("M  V30 END BOND\n");
+    out.push_str("M  V30 END CTAB\n");
+    out.push_str("M  END\n");
+    Ok(out)
+}
+
+/// Import an MDL Molfile V3000 (.mol) text onto `page`.
+pub fn import_mol_v3000(
+    page: &mut Page,
+    mol_text: &str,
+    center_x: f32,
+    center_y: f32,
+    bond_len: f32,
+) -> Result<Vec<u64>, String> {
+    // Unfold V3000 continuation lines (lines ending with '-' after "M  V30 ")
+    let mut logical_lines: Vec<String> = Vec::new();
+    for raw in mol_text.lines() {
+        let Some(rest) = raw.strip_prefix("M  V30 ") else {
+            if raw.starts_with("M  END") {
+                break;
+            }
+            continue;
+        };
+        if let Some(last) = logical_lines.last_mut() {
+            if last.ends_with('-') {
+                last.pop();
+                last.push_str(rest);
+                continue;
+            }
+        }
+        logical_lines.push(rest.to_string());
+    }
+
+    let mut in_atoms = false;
+    let mut in_bonds = false;
+    let mut raw_atoms: Vec<(usize, Atom, i32)> = Vec::new();
+    let mut coords: Vec<(f32, f32, f32)> = Vec::new();
+    let mut idx_map: HashMap<usize, usize> = HashMap::new();
+    let mut raw_bonds: Vec<(usize, usize, u8, u8)> = Vec::new();
+
+    for line in &logical_lines {
+        let trimmed = line.trim();
+        if trimmed == "BEGIN ATOM" {
+            in_atoms = true;
+            continue;
+        } else if trimmed == "END ATOM" {
+            in_atoms = false;
+            continue;
+        } else if trimmed == "BEGIN BOND" {
+            in_bonds = true;
+            continue;
+        } else if trimmed == "END BOND" {
+            in_bonds = false;
+            continue;
+        }
+
+        if in_atoms {
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() < 5 {
+                return Err(format!("Malformed V3000 atom line: {trimmed}"));
+            }
+            let mol_idx: usize = parts[0]
+                .parse()
+                .map_err(|_| format!("Invalid V3000 atom index: {}", parts[0]))?;
+            let raw_el = parts[1];
+            let x: f32 = parts[2].parse().unwrap_or(0.0);
+            let y: f32 = parts[3].parse().unwrap_or(0.0);
+            let z: f32 = parts[4].parse().unwrap_or(0.0);
+
+            let (el, mut isotope) = match raw_el {
+                "D" => ("H".to_string(), Some(2)),
+                "T" => ("H".to_string(), Some(3)),
+                _ => (raw_el.to_string(), None),
+            };
+            let mut atom = Atom::new(0, el, 0.0, 0.0);
+            let mut valence: i32 = 0;
+
+            for token in parts.iter().skip(6) {
+                if let Some((k, v)) = token.split_once('=') {
+                    match k {
+                        "CHG" => atom.charge = v.parse().unwrap_or(0),
+                        "RAD" => {
+                            let r: i32 = v.parse().unwrap_or(0);
+                            atom.radical = if r == 0 {
+                                RadicalKind::None
+                            } else {
+                                RadicalKind::Monoradical
+                            };
+                        }
+                        "MASS" => {
+                            if let Ok(m) = v.parse::<u16>() {
+                                isotope = Some(m);
+                            }
+                        }
+                        "VAL" => {
+                            let val: i32 = v.parse().unwrap_or(0);
+                            valence = if val == -1 { 15 } else { val };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            atom.isotope = isotope;
+            let vec_idx = raw_atoms.len();
+            idx_map.insert(mol_idx, vec_idx);
+            coords.push((x, y, z));
+            raw_atoms.push((mol_idx, atom, valence));
+        } else if in_bonds {
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() < 4 {
+                continue;
+            }
+            let bt: u8 = parts[1].parse().unwrap_or(1);
+            let a1_idx: usize = parts[2].parse().unwrap_or(0);
+            let a2_idx: usize = parts[3].parse().unwrap_or(0);
+            let mut cfg: u8 = 0;
+            for token in parts.iter().skip(4) {
+                if let Some(("CFG", v)) = token.split_once('=') {
+                    cfg = v.parse().unwrap_or(0);
+                }
+            }
+            if let (Some(&i1), Some(&i2)) = (idx_map.get(&a1_idx), idx_map.get(&a2_idx)) {
+                raw_bonds.push((i1, i2, bt, cfg));
+            }
+        }
+    }
+
+    let mut lengths = Vec::new();
+    for &(i1, i2, _, _) in &raw_bonds {
+        let d = ((coords[i1].0 - coords[i2].0).powi(2)
+            + (coords[i1].1 - coords[i2].1).powi(2))
+        .sqrt();
+        if d > 1e-3 {
+            lengths.push(d);
+        }
+    }
+    let avg_len = if lengths.is_empty() {
+        1.5
+    } else {
+        lengths.iter().sum::<f32>() / lengths.len() as f32
+    };
+    let scale = bond_len / avg_len.max(0.1);
+    let mx = coords.iter().map(|a| a.0).sum::<f32>() / coords.len().max(1) as f32;
+    let my = coords.iter().map(|a| a.1).sum::<f32>() / coords.len().max(1) as f32;
+
+    let mut ids = Vec::with_capacity(raw_atoms.len());
+    for ((_, mut atom, valence), (x, y, z)) in raw_atoms.into_iter().zip(coords) {
+        atom.id = page.alloc_id();
+        atom.x = center_x + (x - mx) * scale;
+        atom.y = center_y - (y - my) * scale;
+        atom.z = z * scale;
+        if valence != 0 {
+            // Preserve explicit valence if needed
+            let _ = valence;
+        }
+        ids.push(atom.id);
+        page.atoms.push(atom);
+    }
+
+    for (i1, i2, bt, cfg) in raw_bonds {
+        let order = match bt {
+            2 => BondOrder::Double,
+            3 => BondOrder::Triple,
+            4 => BondOrder::Aromatic,
+            9 => BondOrder::Coordinating,
+            _ => BondOrder::Single,
+        };
+        if let Some(bid) = page.add_bond(ids[i1], ids[i2], order) {
+            if let Some(bd) = page.find_bond_mut(bid) {
+                bd.stereo = match cfg {
+                    1 => BondStereo::UpWedge,
+                    2 => BondStereo::UndefinedWavy,
+                    3 => BondStereo::DownHash,
+                    _ => BondStereo::None,
+                };
+            }
+        }
+    }
+
+    Ok(ids)
+}
+
 /// Import an MDL Molfile V2000 (.mol) text onto `page`.
 pub fn import_mol_v2000(
     page: &mut Page,
@@ -611,7 +867,7 @@ pub fn import_mol_v2000(
     }
     let counts = lines[3];
     if counts.contains("V3000") {
-        return Err("This is a MOL V3000 file. Only V2000 is supported for now.".into());
+        return import_mol_v3000(page, mol_text, center_x, center_y, bond_len);
     }
     let count_field = |range: std::ops::Range<usize>| {
         counts.get(range).ok_or("Invalid MOL counts line.").map(str::trim)
@@ -726,6 +982,7 @@ pub fn import_mol_v2000(
             2 => BondOrder::Double,
             3 => BondOrder::Triple,
             4 => BondOrder::Aromatic,
+            9 => BondOrder::Coordinating,
             _ => BondOrder::Single,
         };
         if let Some(bid) = page.add_bond(ids[i1], ids[i2], order) {
