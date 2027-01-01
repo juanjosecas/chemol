@@ -91,3 +91,11 @@ cargo build --release
 5. **Scientific accuracy transparency**: Do not take code, data tables or constants from proprietary software; use published sources. Physicochemical estimations (`Molar Refractivity`, `Molar Volume`, `Parachor`, `Index of Refraction`, `Surface Tension`, `Density`, `Polarizability`, `Boiling Point`) use standard additive approximations and must remain marked as estimated.
 6. **Own chemistry engine, minimal dependencies**: Implement chemistry in this crate. Do not add a dependency (including RDKit or other toolkits) without the maintainer's approval.
 7. **Version control**: This repository uses Git with a root `.gitignore` excluding `app/target/` and Craft Anything workflow artifacts (`agent-session.jsonl`, `build-activity.log`, `inbox/`, `checks/`, `capture/`, `pinned/`, `investigation.cany/`, etc.). Keep commits scoped and run `cargo clippy --all-targets -- -D warnings` and `cargo test` before committing.
+
+## Engineering Workflow (Implementation Tasks)
+
+For feature, fix, or refactor tasks (skip Issue creation for pure Q&A):
+1. **Plan first:** Check `git status --short`, `gh issue list`, and milestones. If none exist, propose a brief Milestone/Issue structure and agree on a concrete `#<n>` before editing code. If the user asks what to work on next, start from open Issues/Milestones.
+2. **Scoped edits:** Read only relevant files/functions, preserve public contracts, avoid duplicating logic, and handle edge cases safely.
+3. **Verify:** Run `cargo clippy --all-targets -- -D warnings` and `cargo test` after changes; never mark work done if checks fail.
+4. **Traceability:** Make small atomic commits referencing the Issue (e.g. `feat: ... (#2)`), summarize modified files and test results, and close/update the Issue on GitHub.
